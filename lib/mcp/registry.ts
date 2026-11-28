@@ -1,9 +1,17 @@
 import path from "node:path";
 import type { ServerConfig } from "./types";
 
-const base = process.env.MCP_BASE_URL ?? "http://localhost:3000";
+const base =
+  process.env.MCP_BASE_URL ??
+  (process.env.VERCEL_URL
+    ? `https://${process.env.VERCEL_URL}`
+    : "http://localhost:3000");
+
 const codepilotUrl =
   process.env.CODEPILOT_MCP_URL ?? "http://localhost:3001/api/mcp";
+
+// Vercel 没有子进程，stdio server 只能在本地使用。
+const stdioEnabled = !process.env.VERCEL || process.env.ENABLE_STDIO === "1";
 
 export const SERVERS: ServerConfig[] = [
   {
@@ -24,17 +32,21 @@ export const SERVERS: ServerConfig[] = [
     transport: "http",
     url: codepilotUrl,
   },
-  {
-    id: "filesystem",
-    name: "Filesystem（sandbox）",
-    transport: "stdio",
-    command: "npx",
-    args: [
-      "-y",
-      "@modelcontextprotocol/server-filesystem",
-      path.join(process.cwd(), "sandbox"),
-    ],
-  },
+  ...(stdioEnabled
+    ? [
+        {
+          id: "filesystem",
+          name: "Filesystem（sandbox）",
+          transport: "stdio" as const,
+          command: "npx",
+          args: [
+            "-y",
+            "@modelcontextprotocol/server-filesystem",
+            path.join(process.cwd(), "sandbox"),
+          ],
+        },
+      ]
+    : []),
 ];
 
 export function getServer(id: string): ServerConfig | undefined {

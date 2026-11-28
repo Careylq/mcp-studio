@@ -41,7 +41,8 @@ import { connection } from "next/server";
  * 注意（Next 16）：本项目开了 cacheComponents，路由段配置不能再写 runtime / dynamic，
  * Node.js 是默认运行时；GET 里用 connection() 标记为请求时执行。
  */
-export const maxDuration = 300;
+// Vercel Hobby 上限 60s；本地/Pro 可调高。
+export const maxDuration = 60;
 
 export const MAX_TASK_LENGTH = 2000;
 
