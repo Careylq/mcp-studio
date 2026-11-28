@@ -2,6 +2,15 @@
 
 让 Agent 安全地使用 MCP 工具的工作台：接入 server → 发现工具 → 策略 / 审批 → trace → Skill 打包 → 评测 / 观测。
 
+## Live Demo
+
+| 服务 | URL |
+|---|---|
+| MCP Studio | https://mcp-studio-omega.vercel.app |
+| CodePilot（MCP server） | https://codepilot-nu.vercel.app |
+
+> 访问码不公开（见简历 / 私信）。线上为 Vercel Hobby：函数 60s、无 filesystem stdio；演示用短任务。
+
 ## 当前进度
 
 | 里程碑 | 状态 | 交付 |
@@ -15,12 +24,13 @@
 | M5 策略 / 审批 | ✅ 已合并 | `lib/policy.ts` 策略引擎 + `lib/approvals.ts` 审批状态 + runtime 挂起/恢复 + `/api/approvals/[id]` + `/runs` 审批弹窗 |
 | M6 Skill 打包 + 持久化 | ✅ 已合并 | `prisma/schema.prisma` + `lib/db.ts` 把 Skill / Run / Trace / Approval 持久化到 Neon Postgres；`lib/skills.ts` + `/api/skills*` CRUD / 导出；`/skills` 页面；runtime 合并 Skill prompt / tools / policy；`/runs?skillId` |
 | M7 评测 + 观测 | ✅ 已合并 | `eval/tool-use.json`（20 条）+ `lib/eval.ts` 指标 + `scripts/eval-tool-use.ts`（`pnpm eval:tool-use`）+ `GET /api/observability` + `/observability` 面板 |
+| M8 部署 + 讲述 | ✅ 已部署 | Vercel: https://mcp-studio-omega.vercel.app；20 分钟稿 / 90 秒脚本在 vault |
 
 > M3 = 4 个 MCP server + 注册表 + 工具检查器可用。鉴权、限流、会话复用已在 **Sprint 1 已合并**，以本文件与 [docs/architecture.md](docs/architecture.md) 描述的现状为准。
 >
 > M4（Agent Runtime + trace）、M5（策略 / 审批）、M6（Skill 打包 + 持久化）均已合并；下文各节描述当前实现契约。
 >
-> **M7（Tool-use 评测 + 观测）已合并。** 20 条评测集、指标库 / runner、观测 API 与 `/observability` 面板已在当前实现；合并前以 M7 一节契约描述为准，不当作已发布能力。
+> **M7（Tool-use 评测 + 观测）已合并。** 20 条评测：选择 / 参数 / 成功 20/20，审批 2/2，P95 4.9s。
 
 ## MCP servers
 
@@ -32,6 +42,7 @@
 | `filesystem` | Filesystem（sandbox） | stdio | `npx @modelcontextprotocol/server-filesystem ./sandbox` | `read_file`、`read_text_file`、`write_file`、`list_directory` 等 |
 
 - `demo` / `ops` 由 Studio 自己提供；`codepilot` 需要单独启动 CodePilot 应用；`filesystem` 由 Studio 以 stdio 子进程方式拉起，根目录限定在 `./sandbox`。
+- **Vercel 上 `filesystem` 自动禁用**（无子进程），线上只有 demo / ops / codepilot 三个 server。
 - server 注册表在 [`lib/mcp/registry.ts`](lib/mcp/registry.ts)，端点可用 `MCP_BASE_URL` / `CODEPILOT_MCP_URL` 覆盖。
 
 ## 端口
