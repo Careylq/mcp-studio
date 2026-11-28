@@ -19,6 +19,9 @@ export default function Home() {
         <Link className="cta" href="/skills">
           Skill 打包 →
         </Link>
+        <Link className="cta" href="/observability">
+          观测面板 →
+        </Link>
       </div>
 
       <div className="card">
@@ -31,6 +34,9 @@ export default function Home() {
           <li>
             Skill 打包 + 运行：<Link href="/skills">/skills</Link>
           </li>
+          <li>
+            观测面板（M7）：<Link href="/observability">/observability</Link>
+          </li>
           <li>认证 / 限流 / 会话复用（Sprint 1）</li>
         </ul>
       </div>
@@ -42,7 +48,9 @@ export default function Home() {
           <li>
             M6：Skill 打包 → <Link href="/skills">/skills</Link>
           </li>
-          <li>M7：评测 + 观测</li>
+          <li>
+            M7：评测 + 观测 → <Link href="/observability">/observability</Link>
+          </li>
         </ol>
       </div>
     </main>

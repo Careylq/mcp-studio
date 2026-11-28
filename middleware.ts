@@ -18,9 +18,11 @@ import { checkRateLimit } from "@/lib/rate-limit";
  *   - POST /api/approvals/[id]（人工审批决定）30 次，防止脚本刷决定
  *   - GET  /api/approvals/[id]（审批状态查询）60 次
  *   - /api/skills*（M6 Skill CRUD）：写操作（POST/PUT/DELETE）30 次，GET（列表/详情/导出）60 次
+ *   - GET  /api/observability（M7 观测聚合）60 次
  *
  * M5：`/api/approvals/:path*` 与 /api/runs 一样需要登录（未登录 → 401 JSON）。
  * M6：`/api/skills/:path*` 与 `/skills` 页面同样需要登录（未登录 → 401 / 307）。
+ * M7：`/api/observability` 与 `/observability` 页面需要登录（未登录 → 401 JSON / 307）。
  *
  * 注意：Next.js 16 起 middleware 文件约定已更名为 proxy，仍保留向后兼容
  * （会有 deprecation 提示）。本文件按任务要求使用 middleware.ts。
@@ -42,6 +44,9 @@ const APPROVAL_READ_LIMIT = 60;
 /** M6：Skill 写操作（新建 / 修改 / 删除 / 导出以外的写）30 次/分钟；读 60 次/分钟。 */
 const SKILL_WRITE_LIMIT = 30;
 const SKILL_READ_LIMIT = 60;
+
+/** M7：观测聚合是只读接口，60 次/分钟（页面刷新 / 轮询够用）。 */
+const OBSERVABILITY_READ_LIMIT = 60;
 
 /** 未配置 ACCESS_CODE 时只警告一次，避免每个请求都刷日志。 */
 let warnedMissingAccessCode = false;
@@ -94,6 +99,10 @@ function matchRateLimitRule(pathname: string, method: string): RateLimitRule | n
     return method === "GET"
       ? { key: "skills:read", limit: SKILL_READ_LIMIT }
       : { key: "skills:write", limit: SKILL_WRITE_LIMIT };
+  }
+  // M7：观测聚合（只读）。
+  if (pathname === "/api/observability") {
+    return { key: "observability:read", limit: OBSERVABILITY_READ_LIMIT };
   }
   if (pathname === "/api/mcp/servers") {
     return { key: "servers:list", limit: SERVER_LIST_LIMIT };
@@ -170,5 +179,9 @@ export const config = {
     "/skills/:path*",
     "/api/skills",
     "/api/skills/:path*",
+    // M7：观测聚合接口需要登录（未登录 GET → 401 JSON）
+    "/api/observability",
+    // M7：/observability 页面同样需要登录（未登录 → 307 到 /login?next=/observability）
+    "/observability",
   ],
 };

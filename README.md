@@ -1,6 +1,6 @@
 # MCP Studio
 
-让 Agent 安全地使用 MCP 工具的工作台：接入 server → 发现工具 → 策略 / 审批 → trace → Skill 打包。
+让 Agent 安全地使用 MCP 工具的工作台：接入 server → 发现工具 → 策略 / 审批 → trace → Skill 打包 → 评测 / 观测。
 
 ## 当前进度
 
@@ -14,14 +14,13 @@
 | M4 Agent Runtime + trace | ✅ 已合并 | `lib/trace.ts` 内存 trace + `lib/agent/*` 模型驱动循环 + `/api/runs`（SSE / 历史 / 回放）+ `/runs` timeline 页面 |
 | M5 策略 / 审批 | ✅ 已合并 | `lib/policy.ts` 策略引擎 + `lib/approvals.ts` 审批状态 + runtime 挂起/恢复 + `/api/approvals/[id]` + `/runs` 审批弹窗 |
 | M6 Skill 打包 + 持久化 | ✅ 已合并 | `prisma/schema.prisma` + `lib/db.ts` 把 Skill / Run / Trace / Approval 持久化到 Neon Postgres；`lib/skills.ts` + `/api/skills*` CRUD / 导出；`/skills` 页面；runtime 合并 Skill prompt / tools / policy；`/runs?skillId` |
+| M7 评测 + 观测 | ✅ 已合并 | `eval/tool-use.json`（20 条）+ `lib/eval.ts` 指标 + `scripts/eval-tool-use.ts`（`pnpm eval:tool-use`）+ `GET /api/observability` + `/observability` 面板 |
 
-> M3 = 4 个 MCP server + 注册表 + 工具检查器可用。鉴权、限流、会话复用已在**Sprint 1 已合并**（`git status` 可见），以本文件与 [docs/architecture.md](docs/architecture.md) 描述的现状为准；合并提交前不要当作已发布能力。
+> M3 = 4 个 MCP server + 注册表 + 工具检查器可用。鉴权、限流、会话复用已在 **Sprint 1 已合并**，以本文件与 [docs/architecture.md](docs/architecture.md) 描述的现状为准。
 >
-> M4（Agent Runtime + trace）已合并；下文描述以当前代码为准。
+> M4（Agent Runtime + trace）、M5（策略 / 审批）、M6（Skill 打包 + 持久化）均已合并；下文各节描述当前实现契约。
 >
-> M5（策略 / 审批）已合并，。
->
-> **M6（Skill 打包 + 持久化）已合并。**下文 M5 / M6 各节描述当前实现契约。
+> **M7（Tool-use 评测 + 观测）已合并。** 20 条评测集、指标库 / runner、观测 API 与 `/observability` 面板已在当前实现；合并前以 M7 一节契约描述为准，不当作已发布能力。
 
 ## MCP servers
 
@@ -44,8 +43,8 @@
 
 ## 认证（Sprint 1 已合并）
 
-- **Studio**：`ACCESS_CODE` 由服务端读取；登录接口 `POST /api/login` 收 `{ code }`，校验通过后下发 httpOnly cookie（`ms_auth`，值为 `SHA-256(ACCESS_CODE)`）。middleware 保护 `/`、`/studio`、`/api/mcp/servers/*`、`/runs`、`/api/runs/*`、`/api/approvals/*`，以及 M6 的 `/skills`、`/api/skills/*`：页面未登录 307 跳转 `/login?next=...`，API 未登录返回 401 JSON。
-- **限流**：middleware 内 `/api/mcp/servers` 60 次/分/IP，`/api/mcp/servers/*/call` 20 次/分/IP（进程内固定窗口，多实例需换共享存储）。
+- **Studio**：`ACCESS_CODE` 由服务端读取；登录接口 `POST /api/login` 收 `{ code }`，校验通过后下发 httpOnly cookie（`ms_auth`，值为 `SHA-256(ACCESS_CODE)`）。middleware 保护 `/`、`/studio`、`/api/mcp/servers/*`、`/runs`、`/api/runs/*`、`/api/approvals/*`，M6 的 `/skills`、`/api/skills/*`，以及 M7 的 `/observability`、`/api/observability`：页面未登录 307 跳转 `/login?next=...`，API 未登录返回 401 JSON。
+- **限流**：middleware 内 `/api/mcp/servers` 60 次/分/IP，`/api/mcp/servers/*/call` 20 次/分/IP；`POST /api/runs` 10 次/分/IP；`/api/observability`（M7）GET 60 次/分/IP（进程内固定窗口，多实例需换共享存储）。
 - **CodePilot / Ops**：设置 `MCP_TOKEN` 后，CodePilot 的 `/api/mcp` 和 Studio 的 `/api/mcp/ops`（危险工具路由，不在 middleware matcher 内）都要求 `Authorization: Bearer <MCP_TOKEN>`；Studio 的 MCP client 会用同一个 `MCP_TOKEN` 自动带上该头。
 - **开发回退**：`ACCESS_CODE` 未设置时本地放行并打印警告；`MCP_TOKEN` 未设置时 CodePilot / Ops 放行。生产环境必须设置两者。
 - **本地联调**：`.env.example` 已给出两份 token 的位置；Studio 与 CodePilot 的 `.env.local` 中 `MCP_TOKEN` 必须一致。已用本地 dev 环境验证：`/studio` 无 cookie → 307 到 `/login`；`/api/mcp/servers` 无 cookie → 401；`POST /api/login {code}` 正确 → 200 + `set-cookie: ms_auth`；`/api/mcp/ops` 无 Bearer → 401、带 Bearer → 200。
@@ -271,6 +270,116 @@ M6 把「提示词 + 工具 + 策略 + 示例」打包成可复用的 **Skill**�
 - **审批查询仍读内存**：`GET /api/approvals/[id]` 重启后返回 404（DB 里的审批记录只用于审计，暂不提供查询接口）。
 - **仍无按用户隔离**：所有已登录用户共享同一份 Skill / run / 审批记录；skill 工具跨 server 的权限边界仍按 M5 的 `allow` / `deny` / `require_approval` 处理。
 
+## M7：Tool-use 评测 + 观测
+
+M7 回答两个问题：**Agent 选工具 / 传参 / 走审批到底有多准**（20 条固定任务量化），以及**花了多少 token、延迟多高、工具和审批怎么分布**（`/observability` 面板）。
+
+> ⚠️ M7 已合并。
+
+### 评测集（20 条）
+
+数据文件 [`eval/tool-use.json`](eval/tool-use.json)，由 `pnpm eval:tool-use` 执行；每条任务独立 run（最多 6 步），审批任务由 runner 自动决定，不会挂起等人工。
+
+| 类型 | 条数 | 覆盖 |
+|---|---|---|
+| `single` 单工具 | 10 | `add`、`echo`、`status`、`search_code`、`read_file`、`list_allowed_directories`、`list_directory`、`get_file_info`、`read_text_file`、`search_files` |
+| `multi` 多工具 | 5 | search+read ×2、list+read、list+info、status+deploy（staging，含审批） |
+| `error` 错误 / 重试 | 3 | 读不存在文件、读失败后改搜索、`write_file` 被策略拒绝 |
+| `approval` 审批 | 2 | `deploy` staging 批准、`deploy` prod 拒绝 |
+
+任务字段（`lib/eval.ts` 的 `EvalTask`）：
+
+| 字段 | 说明 |
+|---|---|
+| `id` / `type` / `prompt` | 任务标识、类型（`single` / `multi` / `error` / `approval`）、给 Agent 的指令 |
+| `serverIds` | 本次 run 挂载的 server（`demo` / `ops` / `codepilot` / `filesystem`） |
+| `expectedTools` | **至少**被调用一次的工具（不要求顺序 / 次数） |
+| `expectedArgs` | 可选；`{ 工具: { 关键参数: 期望值 } }`，只比对列出的 key，值深比较；同工具多次调用时任一匹配即可 |
+| `expectedFinalIncludes` | 可选；final 必须包含的字符串（区分大小写） |
+| `expectApproval` | `"approve"` / `"deny"` / `null`（非审批任务） |
+| `expectError` | 是否要求 trace 中出现 `error` 事件（工具错误 / 策略拒绝 / 审批拒绝都算） |
+
+### 指标定义
+
+`lib/eval.ts`（纯函数，无 IO）逐条判定，`summarize()` 汇总：
+
+| 指标 | 定义 | 目标 |
+|---|---|---|
+| 工具选择准确率 `selectionAccuracy` | `expectedTools` 全部被调用过的任务 / 本次评测任务数 | ≥ 80% |
+| 参数正确率 `paramAccuracy` | `expectedArgs` 全部命中的任务 / 任务数（未配置 `expectedArgs` 视为命中） | ≥ 70% |
+| 任务成功率 `successRate` | 工具 + 参数 + 审批 + final / error 期望全部满足的任务 / 任务数 | ≥ 70% |
+| 审批正确率 `approvalAccuracy` | 决策正确的 `type=approval` 任务 / 该类型任务数（2 条） | 100% |
+| 平均 tokens `avgTokens` | 所有任务 `tokens` 的算术平均；`totalTokens` 为总和 | 记录 |
+| 平均 / P95 延迟 `avgLatencyMs` / `p95LatencyMs` | run 耗时均值 / 最近秩法 P95：升序后第 `ceil(0.95 × n)` 个（索引从 1 起） | 记录 |
+
+- **成功判定**：`success = toolHit && argsHit && approvalHit && finalHit && errorMatched`；`expectError: false` 不要求、也不禁止可恢复的中间错误。
+- **审批判定**：审批任务必须出现 `approval_decision`，且与期望工具相关的决定**全部**等于 `expectApproval`（防止“先拒绝再批准”被误判）；非审批任务 `approvalHit = true`，不计入分母。
+- **审批正确率只统计 `type=approval` 的 2 条**：`multi-status-deploy` 的 deploy 也会触发审批，但其决策已计入该任务的 `success`，不重复计入审批准确率（与设计文档的 2 条一致）。
+- 指标逻辑集中在 [`lib/eval.ts`](lib/eval.ts)，纯函数便于 QA 单测。
+
+### 当前结果
+
+工作区已完成 **全量 20 条**（`generatedAt: 2026-11-28T15:03:56.178Z`，`deepseek-chat`，`limit: 20`），全部达到评测阈值：
+
+| 指标 | 本次 | 目标 |
+|---|---|---|
+| 工具选择 | 20/20 = 100% | ≥ 80% |
+| 参数正确 | 20/20 = 100% | ≥ 70% |
+| 任务成功 | 20/20 = 100% | ≥ 70% |
+| 审批正确 | 2/2 = 100%（staging 批准、prod 拒绝） | 100% |
+| tokens | 113,238（avg 5,662） | 记录 |
+| 延迟 | avg 2,604ms / P95 4,885ms（合计 ~52s） | 记录 |
+
+> `multi-status-deploy` 的 deploy 审批（approve）也执行正确，已包含在 20/20 任务成功里。结果文件 [`eval/tool-use-results.json`](eval/tool-use-results.json) 每次运行覆盖写入；评测结果受模型版本 / 采样影响，只代表当次运行。
+
+### 跑评测
+
+```bash
+# 需 Studio :3000、CodePilot :3001 已启动，.env.local 有 OPENAI_API_KEY
+pnpm eval:tool-use                    # 20 条全跑（本次实测 ~52s 任务耗时 / ~113k tokens）
+EVAL_LIMIT=5 pnpm eval:tool-use       # 只跑前 5 条（QA / 冒烟）
+```
+
+- 脚本 [`scripts/eval-tool-use.ts`](scripts/eval-tool-use.ts) **直连 `runAgent`**，不走 HTTP / SSE / 登录，避免网络与鉴权开销；`EVAL_LIMIT` 必须是正整数，超过任务数时按任务数截断。
+- 审批任务由 runner 自动决定（`expectApproval ?? "deny"`，10ms 后 resolve），单条任务失败不中断整个评测。
+- 结果写 `eval/tool-use-results.json`：`{ generatedAt, model, taskCount, limit, summary, results[] }`；每条含 `selectedTools` / `approval` / `tokens` / `latencyMs` / `status` / `final` 与四项判定（`toolHit` / `argsHit` / `approvalHit` / `success`）。
+- 退出码：工具选择 < 80% 或任务成功 < 70% → 非 0，可直接接 CI / QA。
+- DB 可选：配置 `DATABASE_URL` 时 run / trace 照常落库并续号，结束时 flush；未配置只影响持久化，不影响评测结果。
+
+### `/observability`
+
+- 页面：`/observability`；入口在首页 CTA / 卡片与 `/studio` 顶部（`/runs` 暂无入口）。
+- 卡片：总 run（done / error / running 拆解）、成功率（done / total）、平均 tokens（附累计）、P95 延迟（附平均）。
+- 表格：工具调用次数 Top 10（含占比条）、审批状态分布（pending / approved / denied / expired）、最近 10 条 run（id / status / tokens / 延迟 / 时间 / 任务摘要）。
+- 交互：手动刷新 + 最近更新时间（不轮询）；页面未登录由 middleware 307 到 `/login?next=/observability`（页面内请求收到 401 也会 `router.replace`）；503 显示“观测服务暂不可用（数据库未配置或后端未就绪）”；空数据显示“暂无观测数据”；均不白屏。
+
+`GET /api/observability`（最近 200 条 run，按 `createdAt` 倒序）：
+
+```json
+{
+  "runs": { "total": 10, "done": 8, "error": 1, "running": 1 },
+  "tokens": { "total": 32000, "avg": 3200 },
+  "latency": { "avgMs": 4200, "p95Ms": 9000 },
+  "tools": [{ "tool": "search_code", "count": 12 }],
+  "approvals": [{ "status": "approved", "count": 2 }],
+  "recent": [{ "id": "run_9", "status": "done", "tokens": 1200, "latencyMs": 4200, "createdAt": "2026-11-28T14:00:00.000Z", "task": "..." }]
+}
+```
+
+- 鉴权 / 限流：middleware 保护 `/observability`（页面未登录 307）与 `/api/observability`（未登录 401 JSON），GET 60 次/分/IP。
+- `DATABASE_URL` 未配置或聚合失败 → **503** + `{ error, ...空结构 }`（`Cache-Control: no-store`），页面展示提示并保留空面板。
+- 聚合口径：`runs.*` 为最近 200 条内的状态计数；`tokens.total/avg` 覆盖这 200 条（含 running）；延迟只取已结束 run 的 `finishedAt - createdAt`；工具次数来自这 200 条 run 的 `tool_call` 事件；审批分布按这些 run 的 `McpApproval.status` 分组；`recent` 是额外字段（最近 10 条），页面有则渲染。
+- 详见 [docs/architecture.md](docs/architecture.md) 的 M7 一节（聚合公式 / 窗口 / 限制）。
+
+### 限制（M7）
+
+- **模型非确定性**：只要求“期望工具至少被调用过”，不校验顺序 / 次数；同一评测集多次运行结果会波动，单次数字不等于稳定能力。
+- **样本小**：20 条只够做冒烟级量化，统计置信度有限；工具 / 模型变更后需重跑对比。
+- **成本 / 耗时**：全量实测任务耗时合计 ~52s、~113k tokens（设计估算 ~60k，实际偏高）；CI 默认应使用 `EVAL_LIMIT`。
+- **观测窗口**：只聚合最近 200 条 run，更早数据需查 DB（后续分页 / 清理未做）。
+- **依赖运行环境**：评测需要 Studio / CodePilot / 模型可用；观测需要 `DATABASE_URL` 且有持久化 run；无 DB 时两者都退化（评测仍写结果，观测返回 503）。
+- 结果文件是运行产物，覆盖写入，不保留历史版本。
+
 ## 快速开始
 
 ```bash
@@ -287,7 +396,8 @@ pnpm db:migrate              # = prisma migrate deploy（共享库不要用 migr
 
 pnpm dev                     # Studio → http://localhost:3000
 
-# 浏览器：/login 登录 → /studio 工具检查器；/runs 跑 Agent 任务看 trace；/skills 管理 Skill
+# 浏览器：/login 登录 → /studio 工具检查器；/runs 跑 Agent 任务看 trace；/skills 管理 Skill；
+#        /observability 看 run / token / 延迟 / 工具 / 审批聚合（M7）
 
 # 另开终端：启动 CodePilot（独立应用，:3001）
 # 再开终端跑检查：
@@ -296,9 +406,10 @@ pnpm mcp:stdio               # filesystem stdio 冒烟
 pnpm warmup                  # servers / demo / codepilot 可用性 + 耗时
 pnpm qa:m4                   # M4 端到端 smoke（需 Studio + CodePilot + 模型可用）
 pnpm qa:m5                   # M5 策略 / 审批端到端 smoke（需 Studio + 模型可用）
+pnpm eval:tool-use           # M7 20 条 tool-use 评测（需 Studio + CodePilot + 模型；EVAL_LIMIT=5 可限量）
 ```
 
-> `pnpm warmup` 会自动加载 `.env` / `.env.local`（shell 显式导出优先）；其他 `scripts/*.ts`（smoke）不会自动加载，需先导出：
+> `pnpm warmup` 与 `pnpm eval:tool-use` 会自动加载 `.env` / `.env.local`（shell 显式导出优先）；其他 `scripts/*.ts`（smoke）不会自动加载，需先导出：
 > `set -a; source .env.local; set +a; pnpm mcp:smoke`
 
 ## 命令
@@ -309,9 +420,10 @@ pnpm qa:m5                   # M5 策略 / 审批端到端 smoke（需 Studio + 
 | `pnpm mcp:smoke` | Streamable HTTP 冒烟：连接 `/api/mcp/demo`，`listTools` + `add(2,3)` |
 | `pnpm mcp:stdio` | stdio 冒烟：拉起 filesystem server，读取 `sandbox/hello.md` |
 | `pnpm warmup` | 检查 `/api/mcp/servers`、demo / codepilot 工具列表并打印耗时；设置 `ACCESS_CODE` 时先登录；任一失败退出非 0 |
-| `pnpm test` | `node:test` + `tsx`（`tests/*.test.ts`：auth / rate-limit / registry / trace / runtime；M5 加 policy / approvals） |
+| `pnpm test` | `node:test` + `tsx`（`tests/*.test.ts`：auth / rate-limit / registry / trace / runtime；M5 加 policy / approvals；M6 加 skills） |
 | `pnpm qa:m4` | M4 端到端 smoke（`scripts/qa-m4.sh`，14 项检查）：登录 → `POST /api/runs` 跑一个 codepilot 任务 → 校验 SSE trace（plan / tool_call / tool_result / final）→ `GET /api/runs/[id]` 回放 → 未登录 401 / `/runs` 307；需 Studio、CodePilot 与模型可用 |
 | `pnpm qa:m5` | M5 端到端 smoke（`scripts/qa-m5.sh`，当前版本）：登录 → `deploy` 任务收到 `approval_required` → 批准后继续 → 拒绝后不执行 → `write_file` 被策略 deny（无审批）→ 未登录 401 / 未知审批 404；需 Studio 与模型可用 |
+| `pnpm eval:tool-use` | M7 tool-use 评测（`scripts/eval-tool-use.ts`）：读取 `eval/tool-use.json` 20 条，直连 `runAgent`（不走 HTTP），自动处理审批；`EVAL_LIMIT=N` 只跑前 N 条；结果写 `eval/tool-use-results.json`；工具选择 < 80% 或任务成功 < 70% 退出非 0；需 Studio、CodePilot 与模型可用 |
 | `pnpm db:migrate` | `prisma migrate deploy`：把 `prisma/migrations`（`init_mcp`）应用到 `DATABASE_URL`；与 CodePilot 共库时**只跑 deploy**，不要跑 `prisma migrate dev` |
 | `pnpm db:generate` | `prisma generate`：schema 变更后重新生成 client（`pnpm install` 的 `postinstall` 也会自动跑） |
 | `pnpm db:status` | `prisma migrate status`：查看迁移是否已应用 |
@@ -322,7 +434,7 @@ pnpm qa:m5                   # M5 策略 / 审批端到端 smoke（需 Studio + 
 ## 目录
 
 ```
-middleware.ts                         访问守卫（ACCESS_CODE cookie）+ 限流（Sprint 1；M4 加 /runs 与 /api/runs；M5 加 /api/approvals；M6 加 /skills 与 /api/skills）
+middleware.ts                         访问守卫（ACCESS_CODE cookie）+ 限流（Sprint 1；M4 加 /runs 与 /api/runs；M5 加 /api/approvals；M6 加 /skills 与 /api/skills；M7 加 /api/observability）
 lib/auth.ts                           ACCESS_CODE → SHA-256 cookie 工具
 lib/rate-limit.ts                     进程内固定窗口限流
 app/api/login/route.ts                登录 API（POST { code }）
@@ -335,6 +447,8 @@ app/api/mcp/servers/[id]/call/route.ts    工具调用 API
 app/studio/page.tsx                   工具检查器 UI（M2，受 middleware 保护）
 app/runs/page.tsx                     /runs Agent 控制台 + trace timeline（M4）；M5 审批弹窗 / 审批卡片；M6 读 ?skillId 并显示 Skill badge
 app/skills/page.tsx                   /skills Skill 列表 / 新建 / 编辑 / 导出 / 运行（M6）
+app/observability/page.tsx            /observability 观测面板：run / token / 延迟卡片 + 工具 / 审批 / 最近 run（M7）
+app/observability/observability.css   观测面板样式（M7）
 lib/policy.ts                         工具策略引擎：allow / deny / require_approval + risk / reason（M5）
 lib/approvals.ts                      审批状态（globalThis Map + promise，5 分钟超时 deny）（M5；M6 落库 pending / approved / denied / expired）
 lib/trace.ts                          Run / TraceEvent 类型 + 内存 trace 存储，最多 50 条（M4；M5 加 approval 事件；M6 finish 快照落库 + DB-first 读取）
@@ -350,6 +464,11 @@ app/api/runs/[id]/route.ts            GET /api/runs/[id] 完整 trace（M4，M6 
 app/api/skills/route.ts               GET /api/skills 列表 + POST 创建（M6）
 app/api/skills/[id]/route.ts          GET / PUT / DELETE /api/skills/[id]（M6）
 app/api/skills/[id]/export/route.ts   GET 导出 Skill JSON（Content-Disposition，M6）
+app/api/observability/route.ts        GET /api/observability 聚合：最近 200 条 run 的 run / token / 延迟 / 工具 / 审批（M7）
+lib/eval.ts                           评测指标纯函数：evaluateTask / summarize / percentile（M7）
+scripts/eval-tool-use.ts              tool-use 评测 runner（20 条，直连 runAgent，写 results JSON）（M7）
+eval/tool-use.json                    M7 评测集（10 single / 5 multi / 3 error / 2 approval）
+eval/tool-use-results.json            评测运行结果（脚本生成；summary + 逐条 selectedTools / 判定 / tokens / 延迟）
 app/api/approvals/[id]/route.ts       POST 审批决定 / GET 审批状态（M5；M6 落库）
 lib/mcp/client.ts                     MCP 工具调用门面（listTools / callTool）
 lib/mcp/session.ts                    MCP Client 会话复用（idle 5min + MCP_TOKEN 透传）
@@ -367,4 +486,4 @@ docs/architecture.md                  架构说明
 
 ## 为什么不是“又一个 Inspector”
 
-Inspector 解决“看/调单个 server”；MCP Studio 解决“Agent 安全地、可审计地长期使用工具”：**策略 + 审批 + trace + Skill 打包**，并把 CodePilot 包成 MCP server 做联动。M3 阶段工具检查器已可用；M4 加入 Agent Runtime + trace；M5 加入策略 + 审批；M6 加入 Skill 打包 + Postgres 持久化，让 trace / 审批记录 / Skill 落库、重启不丢。
+Inspector 解决“看/调单个 server”；MCP Studio 解决“Agent 安全地、可审计地长期使用工具”：**策略 + 审批 + trace + Skill 打包**，并把 CodePilot 包成 MCP server 做联动。M3 阶段工具检查器已可用；M4 加入 Agent Runtime + trace；M5 加入策略 + 审批；M6 加入 Skill 打包 + Postgres 持久化，让 trace / 审批记录 / Skill 落库、重启不丢；M7 加入 20 条 tool-use 评测与 `/observability` 面板，把工具选择 / 参数 / 成功率 / 成本 / 延迟量化。

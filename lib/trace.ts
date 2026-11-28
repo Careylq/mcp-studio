@@ -283,48 +283,67 @@ type GlobalWithSeed = typeof globalThis & {
   [SEED_KEY]?: Promise<void>;
 };
 
+async function fetchMaxSeq(
+  db: NonNullable<ReturnType<typeof getDb>>,
+  table: "McpRun" | "McpTraceEvent",
+  prefix: "run_" | "evt_",
+): Promise<number> {
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const rows = await db.$queryRawUnsafe<
+        Array<{ maxSeq: number | bigint | null }>
+      >(
+        `SELECT COALESCE(MAX(CAST(SUBSTRING("id" FROM ${prefix.length + 1}) AS INTEGER)), 0) AS "maxSeq"
+           FROM "${table}"
+          WHERE "id" ~ '^${prefix}[0-9]+$'`,
+      );
+      const maxSeq = Number(rows[0]?.maxSeq ?? 0);
+      return Number.isFinite(maxSeq) ? maxSeq : 0;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 3) {
+        await new Promise((resolve) => setTimeout(resolve, 150 * attempt));
+      }
+    }
+  }
+
+  throw lastError;
+}
+
 export function ensureTraceStoreSeeded(): Promise<void> {
   const db = getDb();
   if (!db) return Promise.resolve();
 
   const scope = globalThis as GlobalWithSeed;
   if (!scope[SEED_KEY]) {
-    scope[SEED_KEY] = (async () => {
+    const seeding = (async () => {
       const store = getStore();
 
       try {
-        const rows = await db.$queryRawUnsafe<
-          Array<{ maxSeq: number | bigint | null }>
-        >(
-          `SELECT COALESCE(MAX(CAST(SUBSTRING("id" FROM 5) AS INTEGER)), 0) AS "maxSeq"
-             FROM "McpRun"
-            WHERE "id" ~ '^run_[0-9]+$'`,
-        );
-        const maxSeq = Number(rows[0]?.maxSeq ?? 0);
-        if (Number.isFinite(maxSeq) && store.runSeq < maxSeq) {
-          store.runSeq = maxSeq;
-        }
+        const [maxRun, maxEvent] = await Promise.all([
+          fetchMaxSeq(db, "McpRun", "run_"),
+          fetchMaxSeq(db, "McpTraceEvent", "evt_"),
+        ]);
+        store.runSeq = Math.max(store.runSeq, maxRun);
+        store.eventSeq = Math.max(store.eventSeq, maxEvent);
       } catch (error) {
-        logDbError("初始化 run 序号", error);
-      }
-
-      try {
-        const rows = await db.$queryRawUnsafe<
-          Array<{ maxSeq: number | bigint | null }>
-        >(
-          `SELECT COALESCE(MAX(CAST(SUBSTRING("id" FROM 5) AS INTEGER)), 0) AS "maxSeq"
-             FROM "McpTraceEvent"
-            WHERE "id" ~ '^evt_[0-9]+$'`,
+        logDbError(
+          "初始化 trace 序号失败（拒绝创建新 run，避免覆盖历史）",
+          error,
         );
-        const maxSeq = Number(rows[0]?.maxSeq ?? 0);
-        if (Number.isFinite(maxSeq) && store.eventSeq < maxSeq) {
-          store.eventSeq = maxSeq;
-        }
-      } catch (error) {
-        logDbError("初始化 event 序号", error);
+        throw error;
       }
     })();
+
+    // 失败时清掉缓存让下一次请求重试；绝不带着 seq=0 继续覆盖历史。
+    scope[SEED_KEY] = seeding.catch((error) => {
+      delete scope[SEED_KEY];
+      throw error;
+    });
   }
+
   return scope[SEED_KEY];
 }
 

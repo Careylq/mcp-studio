@@ -1,0 +1,372 @@
+/* M7 /observability：观测面板。
+   沿用 globals.css 的卡片 / .panel / 蓝色主色视觉语言（与 /runs、/skills 一致）。 */
+
+.observability-page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 32px 20px 64px;
+}
+
+.obs-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.obs-head h1 {
+  font-size: 24px;
+  margin: 4px 0 0;
+}
+
+.obs-head .sub {
+  margin: 6px 0 0;
+  max-width: 620px;
+}
+
+.obs-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.obs-refresh {
+  border: 1px solid #d1d5db;
+  background: #fff;
+  color: #374151;
+  border-radius: 7px;
+  padding: 4px 11px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.obs-refresh:hover:not(:disabled) {
+  background: #f9fafb;
+}
+
+.obs-refresh:disabled {
+  color: #9ca3af;
+  cursor: not-allowed;
+}
+
+/* ── 提示条 ───────────────────────────────────────────── */
+
+.obs-banner {
+  margin-bottom: 14px;
+  border-radius: 9px;
+  padding: 10px 13px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.obs-banner-warn {
+  color: #92400e;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+}
+
+.obs-banner-info {
+  color: #1e40af;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+}
+
+.obs-error {
+  margin: 0 0 14px;
+}
+
+/* ── 指标卡片 ─────────────────────────────────────────── */
+
+.obs-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.obs-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  padding: 15px 17px;
+  min-width: 0;
+}
+
+.obs-card-label {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #6b7280;
+}
+
+.obs-card-value {
+  font-size: 26px;
+  font-weight: 650;
+  line-height: 1.15;
+  color: #111827;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.obs-card-sub {
+  font-size: 12px;
+  color: #6b7280;
+  line-height: 1.4;
+}
+
+/* ── 表格面板 ─────────────────────────────────────────── */
+
+.obs-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 14px;
+  margin-bottom: 14px;
+  align-items: start;
+}
+
+.obs-panel {
+  min-width: 0;
+}
+
+.obs-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.obs-panel-head h2 {
+  margin: 0;
+}
+
+.obs-panel-head .muted {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.obs-table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.obs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.obs-table th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #6b7280;
+  padding: 6px 8px;
+  border-bottom: 1px solid #e5e7eb;
+  white-space: nowrap;
+}
+
+.obs-table td {
+  padding: 8px;
+  border-bottom: 1px solid #f3f4f6;
+  vertical-align: middle;
+}
+
+.obs-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.obs-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.obs-tool {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.obs-share {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 130px;
+}
+
+.obs-bar {
+  flex: 1;
+  min-width: 60px;
+  height: 6px;
+  border-radius: 999px;
+  background: #eff6ff;
+  overflow: hidden;
+}
+
+.obs-bar-fill {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: inherit;
+  background: #2563eb;
+}
+
+.obs-share-label {
+  min-width: 44px;
+  text-align: right;
+  font-size: 12px;
+  color: #6b7280;
+  font-variant-numeric: tabular-nums;
+}
+
+.obs-empty {
+  margin: 6px 0 2px;
+}
+
+/* ── 状态徽标 ─────────────────────────────────────────── */
+
+.obs-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.6;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.obs-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.obs-badge-running {
+  color: #1d4ed8;
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
+.obs-badge-done {
+  color: #047857;
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+}
+
+.obs-badge-error {
+  color: #b91c1c;
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.obs-badge-unknown {
+  color: #6b7280;
+  background: #f3f4f6;
+  border-color: #e5e7eb;
+}
+
+.obs-badge-pending {
+  color: #92400e;
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.obs-badge-approved {
+  color: #047857;
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+}
+
+.obs-badge-denied {
+  color: #b91c1c;
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.obs-badge-expired {
+  color: #6b7280;
+  background: #f9fafb;
+  border-color: #e5e7eb;
+}
+
+/* ── 最近 run ─────────────────────────────────────────── */
+
+.obs-recent {
+  margin-bottom: 14px;
+}
+
+.obs-run-id {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.obs-run-task {
+  display: block;
+  max-width: 420px;
+  margin-top: 2px;
+  color: #9ca3af;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.obs-time {
+  color: #6b7280;
+  white-space: nowrap;
+}
+
+.obs-foot {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* ── 响应式 ───────────────────────────────────────────── */
+
+@media (max-width: 900px) {
+  .obs-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .obs-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 520px) {
+  .observability-page {
+    padding: 24px 14px 48px;
+  }
+
+  .obs-cards {
+    grid-template-columns: 1fr;
+  }
+
+  .obs-head {
+    align-items: flex-start;
+  }
+
+  .obs-head-actions {
+    gap: 10px;
+  }
+
+  .obs-card-value {
+    font-size: 22px;
+  }
+
+  .obs-share {
+    min-width: 110px;
+  }
+}

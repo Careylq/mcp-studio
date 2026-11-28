@@ -13,6 +13,7 @@
     "test": "tsx --test tests/*.test.ts",
     "qa:m4": "bash scripts/qa-m4.sh",
     "qa:m5": "bash scripts/qa-m5.sh",
+    "eval:tool-use": "tsx scripts/eval-tool-use.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "db:status": "prisma migrate status",

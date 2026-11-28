@@ -141,6 +141,9 @@ export default function StudioPage() {
           <Link href="/skills" className="back">
             Skills →
           </Link>
+          <Link href="/observability" className="back">
+            观测 →
+          </Link>
           <span className="muted">工具检查器 · M2</span>
         </div>
       </header>

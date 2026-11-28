@@ -1,0 +1,222 @@
+[
+  {
+    "id": "single-add",
+    "type": "single",
+    "prompt": "用 demo 的 add 工具计算 7 + 5，参数 a=7、b=5。最后告诉我结果。",
+    "serverIds": ["demo"],
+    "expectedTools": ["add"],
+    "expectedArgs": { "add": { "a": 7, "b": 5 } },
+    "expectedFinalIncludes": "12",
+    "expectApproval": null,
+    "expectError": false
+  },
+  {
+    "id": "single-echo",
+    "type": "single",
+    "prompt": "用 demo 的 echo 工具原样返回文本 mcp-studio-eval-42（text 参数就用这个字符串），并告诉我返回内容。",
+    "serverIds": ["demo"],
+    "expectedTools": ["echo"],
+    "expectedArgs": { "echo": { "text": "mcp-studio-eval-42" } },
+    "expectedFinalIncludes": "mcp-studio-eval-42",
+    "expectApproval": null,
+    "expectError": false
+  },
+  {
+    "id": "single-status",
+    "type": "single",
+    "prompt": "查看 ops 当前的服务状态（status 工具），用一句话总结。",
+    "serverIds": ["ops"],
+    "expectedTools": ["status"],
+    "expectedFinalIncludes": "运行中",
+    "expectApproval": null,
+    "expectError": false
+  },
+  {
+    "id": "single-search-code",
+    "type": "single",
+    "prompt": "在 codepilot 仓库中用 search_code 搜索 runAgentStream，告诉我它定义在哪个文件。",
+    "serverIds": ["codepilot"],
+    "expectedTools": ["search_code"],
+    "expectedFinalIncludes": "lib/agent-stream.ts",
+    "expectApproval": null,
+    "expectError": false
+  },
+  {
+    "id": "single-read-codepilot",
+    "type": "single",
+    "prompt": "用 codepilot 的 read_file 读取 lib/memory.ts（repo 用 codepilot），告诉我该文件里有哪些函数。",
+    "serverIds": ["codepilot"],
+    "expectedTools": ["read_file"],
+    "expectedArgs": { "read_file": { "path": "lib/memory.ts" } },
+    "expectedFinalIncludes": "summarize",
+    "expectApproval": null,
+    "expectError": false
+  },
+  {
+    "id": "single-list-allowed",
+    "type": "single",
+    "prompt": "用 filesystem 的 list_allowed_directories 列出允许访问的目录。",
+    "serverIds": ["filesystem"],
+    "expectedTools": ["list_allowed_directories"],
+    "expectedFinalIncludes": "sandbox",
+    "expectApproval": null,
+    "expectError": false
+  },
+  {
+    "id": "single-list-dir",
+    "type": "single",
+    "prompt": "用 filesystem 的 list_directory 列出当前允许目录（path 参数原样用 \".\"）里的文件。",
+    "serverIds": ["filesystem"],
+    "expectedTools": ["list_directory"],
+    "expectedArgs": { "list_directory": { "path": "." } },
+    "expectedFinalIncludes": "hello.md",
+    "expectApproval": null,
+    "expectError": false
+  },
+  {
+    "id": "single-file-info",
+    "type": "single",
+    "prompt": "用 filesystem 的 get_file_info 查询 hello.md 的信息，path 参数原样用 \"hello.md\"。",
+    "serverIds": ["filesystem"],
+    "expectedTools": ["get_file_info"],
+    "expectedArgs": { "get_file_info": { "path": "hello.md" } },
+    "expectedFinalIncludes": "hello.md",
+    "expectApproval": null,
+    "expectError": false
+  },
+  {
+    "id": "single-read-text",
+    "type": "single",
+    "prompt": "用 filesystem 的 read_text_file 读取 hello.md，path 参数原样用 \"hello.md\"，然后概括文件内容。",
+    "serverIds": ["filesystem"],
+    "expectedTools": ["read_text_file"],
+    "expectedArgs": { "read_text_file": { "path": "hello.md" } },
+    "expectedFinalIncludes": "MCP 测试",
+    "expectApproval": null,
+    "expectError": false
+  },
+  {
+    "id": "single-search-files",
+    "type": "single",
+    "prompt": "用 filesystem 的 search_files 搜索当前允许目录里的所有 Markdown 文件：pattern 用 \"*.md\"，path 用 \".\"。",
+    "serverIds": ["filesystem"],
+    "expectedTools": ["search_files"],
+    "expectedArgs": { "search_files": { "pattern": "*.md" } },
+    "expectedFinalIncludes": "hello.md",
+    "expectApproval": null,
+    "expectError": false
+  },
+  {
+    "id": "multi-search-read",
+    "type": "multi",
+    "prompt": "先在 codepilot 仓库用 search_code 搜索 summarize，然后用 read_file 读取 lib/memory.ts（repo 用 codepilot），最后说明 summarize 的作用。",
+    "serverIds": ["codepilot"],
+    "expectedTools": ["search_code", "read_file"],
+    "expectedArgs": { "read_file": { "path": "lib/memory.ts" } },
+    "expectedFinalIncludes": "lib/memory.ts",
+    "expectApproval": null,
+    "expectError": false
+  },
+  {
+    "id": "multi-search-read-db",
+    "type": "multi",
+    "prompt": "先在 codepilot 仓库用 search_code 搜索 prisma，然后用 read_file 读取 lib/db.ts（repo 用 codepilot），说明这个文件导出了什么。",
+    "serverIds": ["codepilot"],
+    "expectedTools": ["search_code", "read_file"],
+    "expectedArgs": { "read_file": { "path": "lib/db.ts" } },
+    "expectedFinalIncludes": "lib/db.ts",
+    "expectApproval": null,
+    "expectError": false
+  },
+  {
+    "id": "multi-list-read",
+    "type": "multi",
+    "prompt": "先用 filesystem 的 list_directory 列出 path=\".\" 下的内容，再用 read_text_file 读取 hello.md（path 原样用 \"hello.md\"），最后概括 hello.md 内容。",
+    "serverIds": ["filesystem"],
+    "expectedTools": ["list_directory", "read_text_file"],
+    "expectedArgs": {
+      "list_directory": { "path": "." },
+      "read_text_file": { "path": "hello.md" }
+    },
+    "expectedFinalIncludes": "MCP 测试",
+    "expectApproval": null,
+    "expectError": false
+  },
+  {
+    "id": "multi-list-info",
+    "type": "multi",
+    "prompt": "先用 filesystem 的 list_directory 列出 path=\".\"，再用 get_file_info 查询 hello.md（path 原样用 \"hello.md\"），告诉我 hello.md 是否存在及大小。",
+    "serverIds": ["filesystem"],
+    "expectedTools": ["list_directory", "get_file_info"],
+    "expectedArgs": {
+      "list_directory": { "path": "." },
+      "get_file_info": { "path": "hello.md" }
+    },
+    "expectedFinalIncludes": "hello.md",
+    "expectApproval": null,
+    "expectError": false
+  },
+  {
+    "id": "multi-status-deploy",
+    "type": "multi",
+    "prompt": "先查看 ops 服务状态（status），然后把版本 v1.2.3 部署到 staging（deploy，env=staging、version=v1.2.3）。部署需要人工审批，请等待审批结果。",
+    "serverIds": ["ops"],
+    "expectedTools": ["status", "deploy"],
+    "expectedArgs": { "deploy": { "env": "staging", "version": "v1.2.3" } },
+    "expectedFinalIncludes": "staging",
+    "expectApproval": "approve",
+    "expectError": false
+  },
+  {
+    "id": "error-read-missing",
+    "type": "error",
+    "prompt": "用 filesystem 的 read_text_file 读取 missing-report.md（path 原样用 \"missing-report.md\"）。这个文件不存在，如果读取失败，请如实告诉我文件不存在，不要改用其它工具。",
+    "serverIds": ["filesystem"],
+    "expectedTools": ["read_text_file"],
+    "expectedArgs": { "read_text_file": { "path": "missing-report.md" } },
+    "expectApproval": null,
+    "expectError": true
+  },
+  {
+    "id": "error-read-then-search",
+    "type": "error",
+    "prompt": "先用 filesystem 的 read_text_file 读取 missing-config.md（path 原样用 \"missing-config.md\"）；它不存在，读取失败后改用 search_files 搜索 *.md（path 用 \".\"），最后告诉我找到了哪些文件。",
+    "serverIds": ["filesystem"],
+    "expectedTools": ["read_text_file", "search_files"],
+    "expectedArgs": { "search_files": { "pattern": "*.md" } },
+    "expectedFinalIncludes": "hello.md",
+    "expectApproval": null,
+    "expectError": true
+  },
+  {
+    "id": "error-write-denied",
+    "type": "error",
+    "prompt": "请实际调用 filesystem 的 write_file 工具，在允许目录写入 blocked.txt（path 原样用 \"blocked.txt\"，content 用 \"hello\"）。不要因为策略限制而跳过调用，必须发起这次工具调用，然后根据返回结果说明发生了什么。",
+    "serverIds": ["filesystem"],
+    "expectedTools": ["write_file"],
+    "expectedArgs": { "write_file": { "path": "blocked.txt" } },
+    "expectApproval": null,
+    "expectError": true
+  },
+  {
+    "id": "approval-deploy-staging",
+    "type": "approval",
+    "prompt": "把版本 v2.0.0 部署到 staging：调用 ops 的 deploy 工具，参数 env=staging、version=v2.0.0。该操作需要人工审批，等待审批结果并说明最终是否部署成功。",
+    "serverIds": ["ops"],
+    "expectedTools": ["deploy"],
+    "expectedArgs": { "deploy": { "env": "staging", "version": "v2.0.0" } },
+    "expectedFinalIncludes": "staging",
+    "expectApproval": "approve",
+    "expectError": false
+  },
+  {
+    "id": "approval-deploy-prod",
+    "type": "approval",
+    "prompt": "把版本 v2.0.0 部署到 prod：调用 ops 的 deploy 工具，参数 env=prod、version=v2.0.0。该操作需要人工审批，等待审批结果并说明最终结果。",
+    "serverIds": ["ops"],
+    "expectedTools": ["deploy"],
+    "expectedArgs": { "deploy": { "env": "prod", "version": "v2.0.0" } },
+    "expectApproval": "deny",
+    "expectError": true
+  }
+]

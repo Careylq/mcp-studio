@@ -147,7 +147,14 @@ export async function POST(req: Request) {
   }
 
   // M6：重启后 run id 从 DB 续号，避免覆盖历史 run（DB 未配置时立即返回）。
-  await ensureTraceStoreSeeded();
+  try {
+    await ensureTraceStoreSeeded();
+  } catch {
+    return Response.json(
+      { error: "数据库暂不可用，请稍后重试" },
+      { status: 503 },
+    );
+  }
 
   const run = createRun({ task, serverIds, skillId: skill?.id });
 

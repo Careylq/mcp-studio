@@ -1,12 +1,12 @@
-# MCP Studio 架构（M6 当前工作区 + M4 / M5 / Sprint 1）
+# MCP Studio 架构（M7 工作区 + M1–M6 已合并）
 
-> M4、M5 已合并；M1–M3 与 Sprint 1 为已提交基线。M6（Skill + Postgres 持久化）代码在当前版本，已合并，
+> M4、M5、M6 已合并；M1–M3 与 Sprint 1 为已提交基线。**M7（Tool-use 评测 + 观测）已合并**，下文 M7 一节按当前实现描述。
 
 ## 目标
 
 让 Agent 安全地使用 MCP 工具：接入 server → 发现工具 → 策略 / 审批 → trace → Skill 打包。
 
-## 当前状态：M1 → M6，Sprint 1 鉴权 / 会话复用
+## 当前状态：M1 → M7，Sprint 1 鉴权 / 会话复用
 
 | 阶段 | 状态 | 交付 |
 |---|---|---|
@@ -18,8 +18,9 @@
 | M4 Agent Runtime + trace | ✅ 已合并 | `lib/trace.ts`（内存 trace）、`lib/agent/model.ts`（OpenAI 兼容模型 + 工具 schema）、`lib/agent/runtime.ts`（最多 6 步的 Agent 循环）、`app/api/runs/*`（SSE / 历史 / 回放）、`/runs` 页面；middleware 加 `/api/runs` 保护 / 限流。 |
 | M5 策略 / 审批 | ✅ 已合并 | `lib/policy.ts`（策略引擎）、`lib/approvals.ts`（审批状态 + 超时）、runtime 策略钩子 + 挂起 / 恢复、trace `approval_*` 事件、`app/api/approvals/[id]`（POST / GET）、`/runs` 审批弹窗；middleware 保护 `/api/approvals`。 |
 | M6 Skill + 持久化 | ✅ 已合并 | `prisma/schema.prisma`（`McpSkill` / `McpRun` / `McpTraceEvent` / `McpApproval`）+ `lib/db.ts`（写队列 / flush）；`lib/trace.ts` / `lib/approvals.ts` 持久化（write-behind + DB-first 读取 + 审计）；`lib/skills.ts` + `app/api/skills/**`（CRUD / export）；`/skills` 页面；runtime 合并 Skill prompt / tools / policy；`/runs?skillId`；middleware 保护 `/api/skills*`。 |
+| M7 Tool-use 评测 + 观测 | ✅ 已合并 | `eval/tool-use.json`（20 条）、`lib/eval.ts`（判定 / 汇总纯函数）、`scripts/eval-tool-use.ts`（`pnpm eval:tool-use`，直连 `runAgent`）、`app/api/observability/route.ts`（最近 200 条 run 聚合）、`app/observability/**` 面板；middleware 保护 `/api/observability`。 |
 
-> Sprint 1、M4、M5 均已合并；**M6 在 已合并，已合并**。下文 M5 / M6 一节描述当前实现契约。
+> Sprint 1、M4、M5、M6 均已合并；**M7 已合并**。下文 M7 一节描述当前版本实现契约，合并前不当作已发布能力。
 
 ## 总览
 
@@ -42,6 +43,8 @@ Next.js 16 App Router（:3000）
       │
       ├── /skills Skill 管理（M6：列表 / 新建 / 编辑 / 导出 / 运行）
       ├── /api/skills/*（M6：Skill CRUD + export；middleware 保护 + 限流）
+      ├── /observability 观测面板（M7：run / token / 延迟 / 工具 / 审批聚合）
+      ├── /api/observability（M7：Prisma 聚合最近 200 条 run；middleware 保护 + 限流）
       ├── /api/approvals/[id]（M5：POST 决定 / GET 状态；middleware 保护 + 限流）
       └── /api/mcp/servers/*（middleware：ACCESS_CODE 校验 + 每 IP 限流）
              │
@@ -59,6 +62,13 @@ Next.js 16 App Router（:3000）
              ▼
       Neon Postgres（DATABASE_URL；表 McpSkill / McpRun / McpTraceEvent / McpApproval，
       与 CodePilot 同库不同表；生产建议独立库）
+
+评测链路（M7，脚本，不经过 HTTP / SSE / 登录）：
+      scripts/eval-tool-use.ts
+             ├── eval/tool-use.json（20 条任务）
+             ├── lib/eval.ts（evaluateTask / summarize，纯函数）
+             ├── runAgent（与 /runs 同一 runtime；审批由脚本自动决定）
+             └── eval/tool-use-results.json（summary + 逐条 selectedTools / 判定 / tokens / 延迟）
 ```
 
 - 前三个 server 走 **Streamable HTTP**（`WebStandardStreamableHTTPServerTransport`）。
@@ -67,12 +77,14 @@ Next.js 16 App Router（:3000）
 - M4 的 Agent 循环不新建连接：工具调用复用 `lib/mcp/session.ts` 的 session；live trace 仍写进程内内存（M6 起在 run 结束时快照到 Postgres）。
 - M5 在 `callTool` 之前插入策略与审批：`deny` 直接拒绝，`require_approval` 挂起 run 并等 `/api/approvals/[id]` 的决定；live 审批状态仍在进程内，M6 起落库。
 - M6 新增持久层：Skill CRUD 直接读写 DB；`createRun` 写 running 行、`finishRun` 事务写 Run + TraceEvent + Approval 快照；`GET /api/runs` / `GET /api/runs/[id]` 先 flush 写队列再查 DB、未命中回退内存；审批单落库仅用于审计（查询接口仍读内存）。
+- M7 新增观测链路：`/observability` 页面调 `GET /api/observability`，后者用 Prisma 聚合最近 200 条 run（状态 / token / 延迟 / 工具 / 审批）；DB 未配置或查询失败返回 503 + 空结构。
+- M7 评测链路独立于 HTTP：`scripts/eval-tool-use.ts` 直接调用 `runAgent`（与 `/runs` 同一 runtime），用 `lib/eval.ts` 判定并写 `eval/tool-use-results.json`；不经过 middleware / SSE / 登录。
 
 ## 模块
 
 | 模块 | 文件 | 职责 |
 |---|---|---|
-| 访问守卫 + 限流 | `middleware.ts` | 配置 `ACCESS_CODE` 后校验 `ms_auth` cookie（SHA-256 + 近似常量时间比较）；页面未登录 307 到 `/login?next=...`，API 401 JSON；`/api/mcp/servers` 60 次/分/IP、`/api/mcp/servers/*/call` 20 次/分/IP；M4 把 `/runs`、`/api/runs/:path*` 加入 matcher：页面 307、API 401，`POST /api/runs` 10 次/分/IP、`GET /api/runs` / `GET /api/runs/[id]` 60 次/分/IP；M5 把 `/api/approvals/:path*` 加入 matcher（未登录 401），`POST /api/approvals/[id]` 30 次/分/IP、`GET /api/approvals/[id]` 60 次/分/IP；M6 把 `/skills`、`/api/skills/:path*` 加入 matcher：页面 307、API 401，`POST` / `PUT /api/skills*` 30 次/分/IP、`GET /api/skills*` 60 次/分/IP；未配置 `ACCESS_CODE` 时放行并打印一次警告 |
+| 访问守卫 + 限流 | `middleware.ts` | 配置 `ACCESS_CODE` 后校验 `ms_auth` cookie（SHA-256 + 近似常量时间比较）；页面未登录 307 到 `/login?next=...`，API 401 JSON；`/api/mcp/servers` 60 次/分/IP、`/api/mcp/servers/*/call` 20 次/分/IP；M4 把 `/runs`、`/api/runs/:path*` 加入 matcher：页面 307、API 401，`POST /api/runs` 10 次/分/IP、`GET /api/runs` / `GET /api/runs/[id]` 60 次/分/IP；M5 把 `/api/approvals/:path*` 加入 matcher（未登录 401），`POST /api/approvals/[id]` 30 次/分/IP、`GET /api/approvals/[id]` 60 次/分/IP；M6 把 `/skills`、`/api/skills/:path*` 加入 matcher：页面 307、API 401，`POST` / `PUT /api/skills*` 30 次/分/IP、`GET /api/skills*` 60 次/分/IP；M7 把 `/observability`、`/api/observability` 加入 matcher：页面未登录 307、API 未登录 401，GET 60 次/分/IP；未配置 `ACCESS_CODE` 时放行并打印一次警告 |
 | 认证工具 | `lib/auth.ts` | `AUTH_COOKIE = "ms_auth"`、7 天有效期、`accessToken()`（SHA-256 hex）、`safeEqual()`（不提前返回的比较） |
 | 限流器 | `lib/rate-limit.ts` | 进程内固定窗口计数（默认 60s），`checkRateLimit()` / `resetRateLimits()`，定期清理过期桶 |
 | 登录 API | `app/api/login/route.ts` | `POST { code }`；未配置 `ACCESS_CODE` 时直接 `{ ok: true }`；口令错误 401；成功写 httpOnly `ms_auth`（生产 `Secure`） |
@@ -93,6 +105,10 @@ Next.js 16 App Router（:3000）
 | 审批 API | `app/api/approvals/[id]/route.ts` | M5：`POST { decision: "approve" \| "deny" }` → 解析审批 promise，返回 `{ ok, approvalId, decision, status }`；未知 404、已处理（含超时）409、decision 非法 400。`GET` → 完整审批单（`status`：`pending` / `approved` / `denied` / `expired`）；middleware 保护 + `POST` 30 次/分/IP、`GET` 60 次/分/IP。M6：`GET` 先读 DB（重启后仍可查），决定同时落库 |
 | run 回放 API | `app/api/runs/[id]/route.ts` | M4：`GET` → 完整 `Run`（含 `events`）；不存在 404。M6：DB-first，重启后仍可回放 |
 | Agent 控制台 | `app/runs/page.tsx` | M4：任务输入、server 多选（默认 codepilot + demo）、Run 按钮、按 `seq` 渲染的 trace timeline、历史 run 侧栏回放、`running` / `done` / `error` 状态；401 跳 `/login`。M5：收到 `approval_required` 弹审批框（tool / risk / args / reason，批准 / 拒绝，提交中禁用），历史回放把 `approval_request` / `approval_decision` 渲染成只读卡片。M6：读 `?skillId`，顶部显示 Skill badge，POST 带 `skillId` |
+| 评测指标 | `lib/eval.ts` | M7：纯函数（无 IO）；`evaluateTask()` 逐条算 `toolHit` / `argsHit` / `approvalHit` / `success`；`summarize()` 汇总选择 / 参数 / 成功 / 审批准确率与 token / 延迟均值、P95；辅助 `selectedTools()` / `lastApprovalDecision()` / `hasErrorEvent()` / `percentile()` / `deepEqual()` |
+| 评测集 / runner | `eval/tool-use.json`、`scripts/eval-tool-use.ts` | M7：20 条任务（10 single / 5 multi / 3 error / 2 approval）；runner 读取任务 → 逐条 `createRun` + `runAgent` 收集 trace → 自动 resolve 审批 → `evaluateTask` 判定 → `summarize` → 写 `eval/tool-use-results.json`；`EVAL_LIMIT=N` 限量；选择 < 80% 或成功 < 70% 退出非 0 |
+| 观测聚合 API | `app/api/observability/route.ts` | M7：`GET` 最近 200 条 run（`createdAt` 倒序）→ `runs` 状态计数、`tokens` 总和 / 均值、已完成 run 的延迟均值 / P95、`tool_call` 按工具计数、`McpApproval` 按状态计数、最近 10 条 run；DB 未配置 / 失败 → 503 + 空结构；middleware 保护 + GET 60 次/分/IP |
+| `/observability` 页面 | `app/observability/page.tsx`、`app/observability/observability.css` | M7：客户端页面；4 张卡片（总 run / 成功率 / 平均 tokens / P95 延迟）、工具调用 Top 10（占比条）、审批状态、最近 run 表；手动刷新；页面未登录由 middleware 307 到 `/login?next=/observability`（页面内 401 兜底跳登录）、503 / 空数据 / 404 / 429 / 网络错误均有提示；首页 CTA / 卡片与 `/studio` 顶部有入口 |
 | Prisma client | `lib/db.ts` | M6：`getDb()` 返回 PrismaClient 单例（挂 `globalThis`，dev HMR 不重复建连）；未配置 `DATABASE_URL` 时返回 `null`（持久化整体跳过，纯内存降级）；`enqueueDbWrite()` 按 key 串行写队列、`flushDbWrites()` 在 SSE done 前等待落库；写失败只 `console.warn`，不影响 run |
 | Prisma schema / 迁移 | `prisma/schema.prisma`、`prisma.config.ts`、`prisma/migrations/**` | M6：4 个模型映射到 `McpSkill` / `McpRun` / `McpTraceEvent` / `McpApproval`；迁移 `20261128143801_init_mcp`；CLI 配置用 dotenv 显式加载 `.env.local`，共享库只跑 `migrate deploy` |
 | Skill 校验 / 持久化 | `lib/skills.ts` | M6：Skill 校验（name 1–80、prompt 1–8000、tools `[{server,name}]`、policy / examples 可选；`tools` 只校验 server 已注册，不联网探测工具存在）、归一化 / 序列化、DB CRUD、导出 payload / 文件名、`skillAllowsTool` / `skillServerIds` 运行时辅助 |
@@ -133,8 +149,8 @@ Next.js 16 App Router（:3000）
 
 | 层 | 变量 | 行为 |
 |---|---|---|
-| Studio 页面 / API | `ACCESS_CODE` | `POST /api/login { code }` 校验后下发 httpOnly cookie `ms_auth`（值为 `SHA-256(ACCESS_CODE)`，7 天）；middleware 保护 `/`、`/studio`、`/runs`、`/skills`、`/api/mcp/servers/*`、`/api/runs/*`、`/api/approvals/*`、`/api/skills/*`：页面 307 到 `/login`，API 401 JSON |
-| 限流 | — | `/api/mcp/servers` 60 次/分/IP；`/api/mcp/servers/*/call` 20 次/分/IP；`POST /api/runs` 10 次/分/IP；`GET /api/runs` / `GET /api/runs/[id]` 60 次/分/IP；M5：`POST /api/approvals/[id]` 30 次/分/IP、`GET /api/approvals/[id]` 60 次/分/IP；M6：`POST` / `PUT /api/skills*` 30 次/分/IP、`GET /api/skills*` 60 次/分/IP；超限 429 + `Retry-After` |
+| Studio 页面 / API | `ACCESS_CODE` | `POST /api/login { code }` 校验后下发 httpOnly cookie `ms_auth`（值为 `SHA-256(ACCESS_CODE)`，7 天）；middleware 保护 `/`、`/studio`、`/runs`、`/skills`、`/observability`、`/api/mcp/servers/*`、`/api/runs/*`、`/api/approvals/*`、`/api/skills/*`、`/api/observability`：页面 307 到 `/login`，API 401 JSON |
+| 限流 | — | `/api/mcp/servers` 60 次/分/IP；`/api/mcp/servers/*/call` 20 次/分/IP；`POST /api/runs` 10 次/分/IP；`GET /api/runs` / `GET /api/runs/[id]` 60 次/分/IP；M5：`POST /api/approvals/[id]` 30 次/分/IP、`GET /api/approvals/[id]` 60 次/分/IP；M6：`POST` / `PUT /api/skills*` 30 次/分/IP、`GET /api/skills*` 60 次/分/IP；M7：`GET /api/observability` 60 次/分/IP；超限 429 + `Retry-After` |
 | CodePilot / Ops MCP | `MCP_TOKEN` | CodePilot `/api/mcp` 与 Studio `/api/mcp/ops` 校验 `Authorization: Bearer <MCP_TOKEN>`；Studio 的 client 读取同一变量并透传 |
 | 开发回退 | — | `ACCESS_CODE` / `MCP_TOKEN` 未设置时放行并打印警告；生产必须设置 |
 
@@ -555,14 +571,245 @@ run.skillId = skill.id
 - **限制**：写库失败时降级为内存（run 可完成但历史可能丢）；pending 审批重启即失效；`GET /api/approvals/[id]` 仍读内存（重启 404）；中断 run 可能残留 `running` 行；与 CodePilot 共库；Skill 是硬删除（历史 run 的 `skillId` 可能悬空）；策略默认仍对未知工具 fail-open（M5 行为）。
 - **构建 / 部署**：Next 16 构建前需要 `prisma generate`（`pnpm install` 的 `postinstall` 已自动跑；CI 未跑 postinstall 时先 `pnpm db:generate`）；Prisma 只用于 Node runtime，不参与 Edge middleware。
 
+## M7：Tool-use 评测 + 观测
+
+> M7 已合并；设计契约见 `15-M7-设计.md`，本节按当前版本实现描述（末尾列出与设计文档的差异）。
+
+M7 做两件事：
+
+1. **评测**：用 20 条固定任务量化 Agent 的工具选择、参数、成功率与审批，结果写 JSON（`lib/eval.ts` + `scripts/eval-tool-use.ts`）。
+2. **观测**：把最近 200 条 run 的 run 状态 / token / 延迟 / 工具 / 审批聚合成 `GET /api/observability`，并用 `/observability` 面板展示。
+
+### 评测集（`eval/tool-use.json`）
+
+20 条：**10 single / 5 multi / 3 error / 2 approval**。`multi-status-deploy` 也含一次 `deploy` 审批（approve），但审批准确率只统计 `type=approval` 的 2 条；这次审批会计入该任务的 `success`。
+
+| 类型 | 条数 | id / 覆盖 |
+|---|---|---|
+| `single` | 10 | `single-add`、`single-echo`、`single-status`、`single-search-code`、`single-read-codepilot`、`single-list-allowed`、`single-list-dir`、`single-file-info`、`single-read-text`、`single-search-files` |
+| `multi` | 5 | `multi-search-read`、`multi-search-read-db`（search_code + read_file）、`multi-list-read`、`multi-list-info`（list_directory + read_text_file / get_file_info）、`multi-status-deploy`（status + deploy staging，审批 approve） |
+| `error` | 3 | `error-read-missing`（读不存在文件）、`error-read-then-search`（失败后改搜索）、`error-write-denied`（`write_file` 被策略拒绝） |
+| `approval` | 2 | `approval-deploy-staging`（approve）、`approval-deploy-prod`（deny） |
+
+任务结构（`lib/eval.ts`）：
+
+```ts
+type EvalTask = {
+  id: string;
+  type: "single" | "multi" | "error" | "approval";
+  prompt: string;
+  serverIds: string[];
+  expectedTools: string[];              // 至少被调用一次，不要求顺序 / 次数
+  expectedArgs?: Record<string, Record<string, unknown>>; // 只比对列出的 key
+  expectedFinalIncludes?: string;       // final 必须包含（区分大小写）
+  expectApproval: "approve" | "deny" | null;
+  expectError: boolean;                 // 是否要求出现 error 事件
+};
+```
+
+### 判定逻辑（`lib/eval.ts`）
+
+`evaluateTask(task, events, final, tokens, latencyMs)` 返回 `EvalMetrics`。`tokens` / `latencyMs` 只是保留参数（成本指标由 `summarize` 聚合），不参与单条正确性判定。
+
+```
+toolHit     = task.expectedTools.every(t => selectedTools(events).includes(t))
+argsHit     = expectedArgs 未配置 ? true
+            : 对每个 { tool: expected }：
+                该工具至少一次调用的 args 同时包含全部期望 key，且值 deepEqual
+                （同一工具多次调用，任一次满足即可；额外参数忽略）
+approvalHit = expectApproval === null ? true
+            : 存在 approval_decision 且与 expectedTools 相关的决定全部 === expectApproval
+finalHit    = expectedFinalIncludes 为空 / 未配置 || final.includes(...)
+errorHit    = !expectError || events.some(e => e.type === "error")
+success     = toolHit && argsHit && approvalHit && finalHit && errorHit
+```
+
+- `selectedTools()` 只取 `type === "tool_call"` 且 `tool` 非空的事件，按首次调用顺序去重。
+- 审批判定取与 `expectedTools` 相关的决定；若没有任何相关决定则退回全部决定。**全部**决定必须等于期望，避免“先拒绝再批准”被误判。
+- 非审批任务 `approvalHit = true`，不进审批分母。
+- `expectError: false` 不要求、也不禁止可恢复的中间错误（如模型先试错再成功）。
+
+`summarize(results)` 的聚合公式（`N = results.length`）：
+
+```
+toolHitCount     = count(toolHit)                     selectionAccuracy = toolHitCount / N
+argsHitCount     = count(argsHit)                     paramAccuracy     = argsHitCount / N
+successCount     = count(success)                     successRate       = successCount / N
+approvalTotal    = count(type === "approval" && expectApproval != null)   // 全量 2 条
+approvalHitCount = count(approvalHit, type=approval)   approvalAccuracy  = approvalHitCount / approvalTotal（0 → 0）
+totalTokens      = Σ tokens                            avgTokens         = Σ tokens / N
+avgLatencyMs     = Σ latencyMs / N
+p95LatencyMs     = 升序排序后第 ceil(0.95 × N) 个（索引 clamp 到 [0, N-1]）
+```
+
+- `EvalSummary` 同时给出 `p95` 与 `p95LatencyMs`（同值，别名便于对应设计文档）。
+- 审批准确率只统计 `type === "approval"` 的任务（全量 2 条）；`multi-status-deploy` 的审批只进该任务的 `success`，不重复计入。若输入没有 `type`（单测简化输入），回退为所有 `expectApproval != null` 的结果。
+- 比率保留 0..1 原始精度，格式化（百分比）交给脚本 / 页面。
+- 空数组时所有值为 0（不除零）。
+
+### 评测 runner（`scripts/eval-tool-use.ts`）
+
+```
+pnpm eval:tool-use                  # 20 条全跑
+EVAL_LIMIT=5 pnpm eval:tool-use     # 只跑前 5 条（正整数；>20 按 20 截断）
+```
+
+流程：
+
+1. 手动加载 `.env.local` → `.env`（`override: false`，shell 显式导出优先）；**再动态 import** runtime / trace / approvals / db（registry 在模块加载时读环境变量）。
+2. `ensureTraceStoreSeeded()` 从 DB 续 `run_<n>` 序号（与 `POST /api/runs` 一致）。
+3. 每条任务 `createRun()` → `runAgent({ runId, task, serverIds, onEvent, onApprovalRequired })`：
+   - trace 由 `onEvent` 收集（不读 50 条内存上限）；
+   - 审批任务 `setTimeout(10ms)` 后 `resolveApproval(approvalId, expectApproval ?? "deny")`，不会挂起；
+   - runtime 仍是最多 6 步；单条异常被 catch，不中断整个评测。
+4. `performance.now()` 计耗时；`evaluateTask` 判定；`lastApprovalDecision` / `selectedTools` 记录实际值。
+5. `summarize` 后写 `eval/tool-use-results.json`，打印逐条表 + 汇总。
+6. 退出码：`selectionAccuracy < 0.8` 或 `successRate < 0.7` → 非 0；`EVAL_LIMIT` 非法也退出非 0。
+7. 结束前 `flushDbWrites()`、`closeAll()`、`$disconnect()`，避免 stdio 子进程 / Prisma 连接拖住脚本。
+
+结果文件结构：
+
+```json
+{
+  "generatedAt": "2026-11-28T15:01:10.694Z",
+  "model": "deepseek-chat",
+  "taskCount": 20,
+  "limit": 20,
+  "summary": {
+    "totalTasks": 20,
+    "toolHitCount": 18,
+    "argsHitCount": 16,
+    "successCount": 15,
+    "selectionAccuracy": 0.9,
+    "paramAccuracy": 0.8,
+    "successRate": 0.75,
+    "approvalTotal": 2,
+    "approvalHitCount": 2,
+    "approvalAccuracy": 1,
+    "totalTokens": 60000,
+    "avgTokens": 3000,
+    "avgLatencyMs": 4200,
+    "p95": 9000,
+    "p95LatencyMs": 9000
+  },
+  "results": [
+    {
+      "id": "single-add",
+      "type": "single",
+      "selectedTools": ["add"],
+      "expectedTools": ["add"],
+      "approval": null,
+      "expectApproval": null,
+      "tokens": 1408,
+      "latencyMs": 1435,
+      "status": "done",
+      "final": "...",
+      "toolHit": true,
+      "argsHit": true,
+      "approvalHit": true,
+      "success": true
+    }
+  ]
+}
+```
+
+（上面的 summary / results 数字是**结构示例**，不是实测；当前版本实测见下。）
+
+- 运行前提：`.env.local` 有 `OPENAI_API_KEY`（可选 `OPENAI_BASE_URL` / `MODEL`）；Studio :3000 与 CodePilot :3001 已启动（filesystem 由 Studio 拉起 stdio 子进程）；`DATABASE_URL` 可选（未配置只影响持久化 / 续号）。
+- 工作区已跑完 **全量 20 条**（`generatedAt 2026-11-28T15:03:56.178Z`，`limit: 20`）：选择 20/20、参数 20/20、成功 20/20、审批 2/2；tokens 113,238（avg 5,662）；延迟 avg 2,604ms / P95 4,885ms（任务耗时合计 ~52s）。`multi-status-deploy` 的 approve 也正确，已包含在 20/20 任务成功里。
+
+### `GET /api/observability`
+
+`app/api/observability/route.ts`，只读聚合，窗口为**最近 200 条 run**（`MAX_RUNS = 200`，`createdAt desc`）：
+
+1. `connection()` 强制请求时执行（避免 Next 16 预渲染）。
+2. `isDatabaseConfigured()` / `getDb()`：未配置或 client 为空 → `503 { error, ...空结构 }`。
+3. `db.run.findMany({ orderBy: { createdAt: "desc" }, take: 200, select: { id, task, status, tokens, createdAt, finishedAt } })`。
+4. 这 200 条 run 的 ID 集合用于后续两个 `groupBy`（无 run 时跳过）：
+   - `db.traceEvent.groupBy({ by: ["tool"], where: { runId: { in }, type: "tool_call", tool: { not: null } }, _count: { _all: true } })`
+   - `db.approval.groupBy({ by: ["status"], where: { runId: { in } }, _count: { _all: true } })`
+5. 汇总后返回；任何查询异常 → `503 { error, ...空结构 }`，并 `logDbError`。
+
+聚合公式：
+
+```
+runs.total    = 最近 200 条 run 数
+runs.done     = count(status === "done")
+runs.error    = count(status === "error")
+runs.running  = count(status === "running")
+                （其他未知 status 只计入 total）
+
+tokens.total  = Σ row.tokens（含 running）
+tokens.avg    = round(tokens.total / runs.total)（0 → 0）
+
+latencies     = [finishedAt - createdAt]（finishedAt 存在且 status !== "running" 且 ms >= 0）
+latency.avgMs = round(mean(latencies))
+latency.p95Ms = round(percentile(latencies, 0.95))   // 最近秩法，与 lib/eval.ts 共用
+
+tools         = [{ tool, count }]，count 为该工具在这 200 条 run 中的 tool_call 事件数；
+                按 count desc、tool asc 排序（API 不截断，页面显示 Top 10）
+approvals     = [{ status, count }]，status ∈ pending / approved / denied / expired；
+                按 count desc、status asc 排序
+recent        = 最近 10 条 run：{ id, status, tokens, createdAt, task, latencyMs? }
+                （latencyMs 仅已完成 run 有）
+```
+
+响应示例（`Cache-Control: no-store`）：
+
+```json
+{
+  "runs": { "total": 10, "done": 8, "error": 1, "running": 1 },
+  "tokens": { "total": 32000, "avg": 3200 },
+  "latency": { "avgMs": 4200, "p95Ms": 9000 },
+  "tools": [{ "tool": "search_code", "count": 12 }],
+  "approvals": [{ "status": "approved", "count": 2 }],
+  "recent": [{ "id": "run_9", "status": "done", "tokens": 1200, "latencyMs": 4200, "createdAt": "...", "task": "..." }]
+}
+```
+
+- 鉴权 / 限流：middleware matcher 有 `/observability`（页面未登录 307 到 `/login?next=/observability`）与 `/api/observability`（未登录 401 JSON；GET 60 次/分/IP）。页面内请求收到 401 时仍会 `router.replace` 兜底。
+- DB 已配置但没有 run → `200` + 全 0 / 空数组（不是 503）；DB 未配置 / 查询失败才是 503。
+- 503 body 含 `error` 与完整空结构（`runs` / `tokens` / `latency` / `tools` / `approvals` / `recent`），前端可直接渲染空面板。
+
+### `/observability` 页面
+
+`app/observability/page.tsx`（client component）+ `observability.css`：
+
+- **4 张卡片**：总 run（done / error / running 拆解）、成功率（`done / total`，显示分子分母）、平均 tokens（附累计 `total`）、P95 延迟（附 `avgMs`）。
+- **工具调用次数**：Top 10，展示 tool / count / 占比条（占比 = 该工具 count / Top 列表 count 之和）。
+- **审批状态**：`pending` / `approved` / `denied` / `expired` 徽章 + count。
+- **最近 run**：API `recent`（最多 10 条）存在时渲染 id / status / tokens / 延迟 / 时间 / 任务摘要；缺失时显示说明。
+- **交互**：进入自动加载一次 + 手动“刷新”，显示更新时间，不轮询；`AbortController` 只认最后一次请求。
+- **错误态**：401 → 登录页；503 → “观测服务暂不可用（数据库未配置或后端未就绪）”+ 空面板；200 空数据 → “暂无观测数据”；404 / 429 / 非 JSON / 网络错误 → 可读错误条，不白屏。
+- **入口**：首页 CTA“观测面板 →”与首页卡片；`/studio` 顶部“观测 →”；`/runs` 未加入口。
+
+### M7 与设计文档的差异
+
+- **API 多返回 `recent`**：设计只列 run / token / latency / tools / approvals；实现额外给最近 10 条 run，供页面“最近 run”表使用（页面也兼容缺失）。
+- **DB 不可用返回 503**：设计允许“503 或空结构”，实现选 503 + 空结构（前端据此显示提示）。
+- **`/runs` 暂无观测入口**：设计写“入口：首页 / `/studio` / `/runs`”，当前只加首页与 `/studio`。
+
+### M7 限制
+
+- **模型非确定性**：只要求“期望工具至少被调用一次”，不校验顺序 / 次数；同一评测集多次运行结果会波动，不能把单次结果当作稳定能力。
+- **20 条样本太小**：只能做冒烟级量化；新增工具 / 换模型后需重跑，且没有多轮平均 / 置信区间。
+- **成本与耗时**：全量本次任务耗时合计 ~52s、~113k tokens（设计估算 ~60k，实际偏高）；CI 应使用 `EVAL_LIMIT`，避免每次提交都打模型。
+- **评测口径较宽松**：参数只比对 `expectedArgs` 列出的 key（额外参数忽略）；错误只要求“有任意 error 事件”，不校验错误工具 / 文案；`expectedFinalIncludes` 是区分大小写的子串匹配。
+- **审批是脚本自动决定**：验证的是 runtime 审批挂起 / 恢复 / trace 链路，不覆盖 `/runs` 人工弹窗与真实等待；超时 5 分钟路径也不在评测范围。
+- **观测窗口 200 条**：更早 run 不参与聚合；`tokens` 含 running run，`latency` 只含已结束 run，两个口径不完全对称。
+- **工具 / 审批计数只覆盖窗口内 run**：`McpApproval` 按 `runId in 最近 200` 统计，窗口外审批不计；工具计数同理。
+- **无历史对比**：结果文件覆盖写入，只保留最近一次；没有趋势 / 基线 / 回归门槛（只有 runner 的 80% / 70% 阈值）。
+- **依赖运行环境**：评测需要 Studio / CodePilot / 模型可用；观测需要 `DATABASE_URL` 且有持久化 run；两者都继承 M4–M6 的单实例、无按用户隔离等限制。
+
 ## 已知缺口 / 下一步
 
 - **M4 / M5 已由 M6 缓解的部分**：已完成 run 的 trace、Skill 现在落 Postgres，重启后可查；审批决定也已落库留档（但暂无查询 API）；进程中断时可能留下 `running` 元数据行，且 `GET /api/approvals/[id]` 仍读内存（重启 404）。
 - **M5 遗留**：策略只能改代码（无 UI，M6 通过 Skill policy 部分缓解）；ops 的 `deploy` / `rollback` 仍是 mock；未知工具仍 fail-open（risk medium）。
 - **M6 新增限制**：与 CodePilot 共用 Neon 库（`Mcp*` 前缀隔离，生产应拆库）；Skill 无版本 / 审计、删除即硬删；写库失败时降级为内存；run / trace 全量保留但列表只取最近 50 条，暂无分页 / 清理；审批历史无查询 API；仍无按用户隔离。
+- **M7 新增限制**：全量 20 条已跑通（20/20）但只是一次运行、无多轮平均 / 回归基线，模型非确定性使数字只具参考性；观测只覆盖最近 200 条 run，且 `tokens`（含 running）与 `latency`（仅已完成）口径不对称；结果文件覆盖写入、无历史对比；`/runs` 暂无观测入口；M7 指标单测 / `qa-m7.sh` 仍由 QA（T25）补充，当前版本尚未包含。
 - **限流是进程内固定窗口**：多实例部署不共享计数，重启即清零；生产需换 Redis / Upstash 等共享存储。
 - **会话缓存是进程内状态**：`globalThis` 上按 server id 缓存，dev HMR 下可复用，但不跨实例；无状态 HTTP server 本身不保存 session，stdio 子进程随进程生命周期回收。
-- **测试**：`tests/` 有 QA 的 `node:test` 用例（auth / rate-limit / registry / trace / runtime；M5 加 policy / approvals），`pnpm test` 通过；端到端冒烟由 `scripts/qa-smoke.sh`（Sprint 1）、`scripts/qa-m4.sh`（`pnpm qa:m4`，M4 14 项）与 `scripts/qa-m5.sh`（`pnpm qa:m5`，M5，当前版本）覆盖。
+- **测试**：`tests/` 有 QA 的 `node:test` 用例（auth / rate-limit / registry / trace / runtime；M5 加 policy / approvals；M6 加 skills），`pnpm test` 通过；端到端冒烟由 `scripts/qa-smoke.sh`（Sprint 1）、`scripts/qa-m4.sh`（`pnpm qa:m4`，M4 14 项）与 `scripts/qa-m5.sh`（`pnpm qa:m5`，M5，当前版本）覆盖。M7 的指标单测与 `scripts/qa-m7.sh` 由 T25 负责，尚未进入当前版本。
 - **CodePilot 依赖**：codepilot 工具依赖独立应用在 3001 运行，且 `MCP_TOKEN` 必须与 Studio 一致，否则返回 401。
 - **middleware 命名**：Next.js 16 起 middleware 文件约定更名为 proxy（当前 `middleware.ts` 仍向后兼容，会有 deprecation 提示）。
 - **环境变量文件**：`.env*` 默认被忽略，`.env.example` 需要 `.gitignore` 中的 `!.env.example` 例外才能入库（PM 已加）；M4 新增 `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `MODEL`，M6 新增 `DATABASE_URL`（Neon）示例（仅占位符 / 空值，真实值只放 `.env.local`）。
