@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 export default function Home() {
   return (
     <main className="page">
@@ -6,6 +8,10 @@ export default function Home() {
         让 Agent 安全地使用 MCP 工具：接入 server → 发现工具 → 策略 / 审批 →
         trace → Skill 打包。
       </p>
+
+      <Link className="cta" href="/studio">
+        打开工具检查器 →
+      </Link>
 
       <div className="card">
         <h2>W1 状态</h2>

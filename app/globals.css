@@ -32,3 +32,32 @@ code {
   border-radius: 4px;
   font-size: 12px;
 }
+
+/* Studio（M2 工具检查器） */
+.studio-page { max-width: 1100px; margin: 0 auto; padding: 32px 20px; }
+.studio-head { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 16px; }
+.studio-head h1 { font-size: 24px; margin: 4px 0 0; }
+.back { font-size: 13px; color: #2563eb; text-decoration: none; }
+.studio { display: grid; grid-template-columns: 220px 260px 1fr; gap: 14px; align-items: start; }
+.panel { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 14px; min-height: 120px; }
+.panel h2 { font-size: 12px; text-transform: uppercase; color: #6b7280; margin: 0 0 10px; letter-spacing: .04em; }
+.item { display: flex; flex-direction: column; width: 100%; text-align: left; border: 1px solid transparent; background: transparent; border-radius: 8px; padding: 8px 10px; cursor: pointer; font-size: 13px; }
+.item:hover { background: #f9fafb; }
+.item.active { background: #eff6ff; border-color: #bfdbfe; }
+.item small { color: #6b7280; font-size: 11px; margin-top: 2px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fields { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.field > span { font-weight: 500; }
+.field input, .field select, .field textarea { padding: 7px 9px; border: 1px solid #d1d5db; border-radius: 7px; font-size: 13px; font-family: inherit; }
+.field textarea { font-family: ui-monospace, monospace; font-size: 12px; }
+.field small { color: #6b7280; font-size: 11px; }
+.call { width: 100%; padding: 9px 14px; border: none; border-radius: 8px; background: #2563eb; color: #fff; font-size: 14px; cursor: pointer; }
+.call:disabled { background: #9ca3af; cursor: not-allowed; }
+.error { margin-top: 10px; color: #b91c1c; font-size: 13px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 8px 10px; }
+.result { margin-top: 12px; }
+.result-head { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px; }
+.ok { color: #047857; }
+.bad { color: #b91c1c; }
+.result pre { margin: 0; background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; font-size: 12px; overflow: auto; max-height: 360px; }
+.cta { display: inline-block; margin-top: 14px; padding: 9px 16px; background: #2563eb; color: #fff; border-radius: 8px; text-decoration: none; font-size: 14px; }
+@media (max-width: 900px) { .studio { grid-template-columns: 1fr; } }
