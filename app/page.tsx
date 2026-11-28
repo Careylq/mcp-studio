@@ -1,69 +1,33 @@
-import Image from "next/image";
-import styles from "./page.module.css";
-
 export default function Home() {
   return (
-    <div className={styles.page}>
-      <main className={styles.main}>
-        <Image
-          className={styles.logo}
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className={styles.intro}>
-          <h1>
-            To get started, edit the{" "}
-            <code className={styles.code}>page.tsx</code> file.
-          </h1>
-          <p>
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className={styles.ctas}>
-          <a
-            className={styles.primary}
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className={styles.logo}
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className={styles.secondary}
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+    <main className="page">
+      <h1>MCP Studio</h1>
+      <p className="sub">
+        让 Agent 安全地使用 MCP 工具：接入 server → 发现工具 → 策略 / 审批 →
+        trace → Skill 打包。
+      </p>
+
+      <div className="card">
+        <h2>W1 状态</h2>
+        <ul>
+          <li>
+            Demo MCP server：<code>/api/mcp/demo</code>（tools: echo / add）
+          </li>
+          <li>
+            Smoke 客户端：<code>pnpm mcp:smoke</code>
+          </li>
+          <li>传输：Streamable HTTP（Web Standard）</li>
+        </ul>
+      </div>
+
+      <div className="card">
+        <h2>下一步</h2>
+        <ol>
+          <li>接入 CodePilot 的 `/api/mcp`</li>
+          <li>工具检查器（schema 表单）</li>
+          <li>策略 + 审批 + trace</li>
+        </ol>
+      </div>
+    </main>
   );
 }
