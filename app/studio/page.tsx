@@ -134,7 +134,12 @@ export default function StudioPage() {
           </Link>
           <h1>MCP Studio</h1>
         </div>
-        <span className="muted">工具检查器 · M2</span>
+        <div className="studio-head-actions">
+          <Link href="/runs" className="back">
+            Agent Runs →
+          </Link>
+          <span className="muted">工具检查器 · M2</span>
+        </div>
       </header>
 
       <div className="studio">

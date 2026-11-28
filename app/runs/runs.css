@@ -1,0 +1,576 @@
+/* M4 /runs：Agent 任务 + SSE trace 时间线 + 历史回放。
+   沿用 globals.css 的卡片 / .panel / 蓝色主色视觉语言。 */
+
+.runs-page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 32px 20px 64px;
+}
+
+.runs-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.runs-head h1 {
+  font-size: 24px;
+  margin: 4px 0 0;
+}
+
+.runs-head .sub {
+  margin: 6px 0 0;
+  max-width: 560px;
+}
+
+.runs-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.runs {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.runs-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.runs-main .panel {
+  min-width: 0;
+}
+
+/* ── 状态徽章 ─────────────────────────────────────────── */
+
+.runs-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #e5e7eb;
+  background: #fff;
+  color: #6b7280;
+}
+
+.runs-status-running {
+  color: #1d4ed8;
+  border-color: #bfdbfe;
+  background: #eff6ff;
+}
+
+.runs-status-done {
+  color: #047857;
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+}
+
+.runs-status-error {
+  color: #b91c1c;
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+.runs-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #9ca3af;
+  flex: none;
+}
+
+.runs-dot-running {
+  background: #2563eb;
+}
+
+.runs-dot-done {
+  background: #10b981;
+}
+
+.runs-dot-error {
+  background: #ef4444;
+}
+
+.runs-status-running .runs-dot {
+  background: #2563eb;
+  animation: runs-pulse 1.2s ease-in-out infinite;
+}
+
+.runs-status-done .runs-dot {
+  background: #10b981;
+}
+
+.runs-status-error .runs-dot {
+  background: #ef4444;
+}
+
+@keyframes runs-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+/* ── 面板通用 ─────────────────────────────────────────── */
+
+.runs-panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.runs-page .runs-panel-head h2 {
+  margin: 0;
+}
+
+.runs-page .muted {
+  color: #6b7280;
+  font-size: 13px;
+}
+
+.runs-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  text-align: right;
+}
+
+.runs-error {
+  margin-top: 0;
+}
+
+/* ── 历史侧栏 ─────────────────────────────────────────── */
+
+.runs-history {
+  position: sticky;
+  top: 20px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+}
+
+.runs-refresh {
+  border: 1px solid #d1d5db;
+  background: #fff;
+  color: #374151;
+  border-radius: 7px;
+  padding: 3px 9px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.runs-refresh:hover:not(:disabled) {
+  background: #f9fafb;
+}
+
+.runs-refresh:disabled {
+  color: #9ca3af;
+  cursor: not-allowed;
+}
+
+.runs-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.runs-history-item:hover:not(:disabled) {
+  background: #f9fafb;
+}
+
+.runs-history-item.active {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
+.runs-history-item:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.runs-history-task {
+  font-size: 13px;
+  line-height: 1.45;
+  color: #111827;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.runs-history-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #6b7280;
+  flex-wrap: wrap;
+}
+
+/* ── 任务输入 ─────────────────────────────────────────── */
+
+.runs-compose .field textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 76px;
+  line-height: 1.55;
+}
+
+.runs-servers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0;
+}
+
+.runs-label {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.runs-server-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.runs-server {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #d1d5db;
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12px;
+  background: #fff;
+  color: #374151;
+  cursor: pointer;
+  user-select: none;
+}
+
+.runs-server:hover {
+  background: #f9fafb;
+}
+
+.runs-server.on {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+}
+
+.runs-server input {
+  margin: 0;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+
+.runs-server small {
+  color: #9ca3af;
+  font-size: 11px;
+}
+
+.runs-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.runs-actions .call {
+  width: auto;
+  padding: 9px 18px;
+}
+
+.runs-actions .muted {
+  font-size: 12px;
+}
+
+/* ── Trace 时间线 ─────────────────────────────────────── */
+
+.runs-timeline {
+  min-height: 240px;
+}
+
+.runs-task {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #374151;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.runs-timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.runs-timeline-list:empty {
+  display: none;
+}
+
+.runs-ev {
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  background: #fff;
+  min-width: 0;
+}
+
+.runs-ev-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.runs-ev-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.runs-ev-badge {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #f3f4f6;
+  color: #6b7280;
+  flex: none;
+}
+
+.runs-ev-call .runs-ev-badge {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.runs-ev-result .runs-ev-badge {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.runs-ev-plan .runs-ev-badge {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.runs-tool {
+  background: #f3f4f6;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.runs-seq {
+  font-size: 11px;
+  color: #9ca3af;
+}
+
+.runs-latency {
+  font-size: 11px;
+  color: #6b7280;
+  background: #f3f4f6;
+  padding: 2px 6px;
+  border-radius: 999px;
+  margin-left: auto;
+}
+
+.runs-ev-meta .runs-latency {
+  margin-left: 0;
+}
+
+.runs-ev summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+}
+
+.runs-ev summary::-webkit-details-marker {
+  display: none;
+}
+
+.runs-ev summary::before {
+  content: "▸";
+  color: #9ca3af;
+  font-size: 11px;
+  flex: none;
+}
+
+.runs-ev[open] summary::before {
+  content: "▾";
+}
+
+.runs-ev pre {
+  margin: 8px 0 0;
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow: auto;
+  max-height: 320px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.runs-ev summary + pre {
+  margin-top: 10px;
+}
+
+.runs-plan-text {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+  font-size: 13px;
+  color: #1f2937;
+  font-family: inherit;
+}
+
+/* plan 是自然语言，用浅色块而不是工具结果的深色代码块 */
+.runs-ev pre.runs-plan-text {
+  background: #f9fafb;
+  color: #1f2937;
+  border: 1px solid #eef0f3;
+  max-height: none;
+  padding: 10px 12px;
+}
+
+.runs-ev-error {
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+.runs-ev-error .runs-ev-badge {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.runs-ev-error pre {
+  background: #7f1d1d;
+  color: #fee2e2;
+}
+
+.runs-ev-final {
+  border-color: #bfdbfe;
+  background: #f8fafc;
+}
+
+.runs-ev-final .runs-ev-badge {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.runs-final-text {
+  margin-top: 8px;
+  line-height: 1.65;
+  font-size: 14px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #111827;
+}
+
+.runs-final-card {
+  margin-top: 10px;
+}
+
+.runs-pending {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 13px;
+  color: #6b7280;
+}
+
+.runs-pending::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2563eb;
+  animation: runs-pulse 1.2s ease-in-out infinite;
+  flex: none;
+}
+
+/* ── 响应式 ───────────────────────────────────────────── */
+
+@media (max-width: 900px) {
+  .runs {
+    grid-template-columns: 1fr;
+  }
+
+  .runs-main {
+    order: 1;
+  }
+
+  .runs-history {
+    order: 2;
+    position: static;
+    max-height: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .runs-page {
+    padding: 20px 14px 48px;
+  }
+
+  .runs-head {
+    align-items: flex-start;
+  }
+
+  .runs-head-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .runs-actions .call {
+    width: 100%;
+  }
+}

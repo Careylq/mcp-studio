@@ -9,9 +9,12 @@ import { checkRateLimit } from "@/lib/rate-limit";
  * - 已配置：校验 ms_auth cookie（SHA-256 摘要，常量时间比较）。
  *   - 页面未登录 → 307 到 /login?next=<原路径>
  *   - /api/mcp/servers/* 未登录 → 401 JSON { error: "未授权" }
+ *   - /api/runs/* 未登录 → 401 JSON（/runs 页面由 matcher 一起保护）
  * - 限流（每 IP / 每分钟）：
  *   - /api/mcp/servers        60 次
  *   - /api/mcp/servers/* /call 20 次
+ *   - POST /api/runs（发起 Agent run，贵）10 次
+ *   - GET  /api/runs、/api/runs/[id]（列表 / 回放）60 次
  *
  * 注意：Next.js 16 起 middleware 文件约定已更名为 proxy，仍保留向后兼容
  * （会有 deprecation 提示）。本文件按任务要求使用 middleware.ts。
@@ -20,6 +23,11 @@ import { checkRateLimit } from "@/lib/rate-limit";
 const WINDOW_MS = 60_000;
 const SERVER_LIST_LIMIT = 60;
 const SERVER_CALL_LIMIT = 20;
+/** 发起 Agent run 比较贵（模型 + 工具），M4 限制 10 次/分钟。 */
+const RUN_CREATE_LIMIT = 10;
+
+/** 读列表 / 回放 trace 很便宜，前端轮询与历史回放需要更高的配额。 */
+const RUN_READ_LIMIT = 60;
 
 /** 未配置 ACCESS_CODE 时只警告一次，避免每个请求都刷日志。 */
 let warnedMissingAccessCode = false;
@@ -45,10 +53,20 @@ function clientIp(req: NextRequest): string {
 type RateLimitRule = { key: string; limit: number };
 
 /**
- * 按路径匹配限流策略。
- * 只对任务要求的两个端点限流：列表 60/min，工具调用 20/min。
+ * 按「路径 + 方法」匹配限流策略。
+ *
+ * /api/runs 的读写拆成两个桶（互不影响）：
+ * - POST /api/runs        → 发起 run，10/min（模型 + 工具，成本高）
+ * - GET  /api/runs*       → 列表 / 回放，60/min（前端测试与回放需要）
+ * - /api/mcp/servers 列表 60/min，工具调用 20/min
  */
-function matchRateLimitRule(pathname: string): RateLimitRule | null {
+function matchRateLimitRule(pathname: string, method: string): RateLimitRule | null {
+  if (pathname === "/api/runs" && method === "POST") {
+    return { key: "runs:create", limit: RUN_CREATE_LIMIT };
+  }
+  if (pathname === "/api/runs" || pathname.startsWith("/api/runs/")) {
+    return { key: "runs:read", limit: RUN_READ_LIMIT };
+  }
   if (pathname === "/api/mcp/servers") {
     return { key: "servers:list", limit: SERVER_LIST_LIMIT };
   }
@@ -85,7 +103,7 @@ export async function middleware(req: NextRequest) {
   }
 
   // 2) 限流。
-  const rule = matchRateLimitRule(pathname);
+  const rule = matchRateLimitRule(pathname, req.method);
 
   if (rule) {
     const ip = clientIp(req);
@@ -109,5 +127,13 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/", "/studio", "/api/mcp/servers/:path*"],
+  matcher: [
+    "/",
+    "/studio",
+    // M4：/runs 页面同样需要登录，未登录由 middleware 307 到 /login?next=/runs
+    "/runs",
+    "/runs/:path*",
+    "/api/mcp/servers/:path*",
+    "/api/runs/:path*",
+  ],
 };

@@ -9,29 +9,32 @@ export default function Home() {
         trace → Skill 打包。
       </p>
 
-      <Link className="cta" href="/studio">
-        打开工具检查器 →
-      </Link>
+      <div className="cta-row">
+        <Link className="cta" href="/studio">
+          打开工具检查器 →
+        </Link>
+        <Link className="cta" href="/runs">
+          运行 Agent →
+        </Link>
+      </div>
 
       <div className="card">
-        <h2>W1 状态</h2>
+        <h2>M4 状态</h2>
         <ul>
+          <li>4 个 MCP server：demo / ops / codepilot / filesystem</li>
           <li>
-            Demo MCP server：<code>/api/mcp/demo</code>（tools: echo / add）
+            Agent Runtime + trace：<Link href="/runs">/runs</Link>
           </li>
-          <li>
-            Smoke 客户端：<code>pnpm mcp:smoke</code>
-          </li>
-          <li>传输：Streamable HTTP（Web Standard）</li>
+          <li>认证 / 限流 / 会话复用（Sprint 1）</li>
         </ul>
       </div>
 
       <div className="card">
         <h2>下一步</h2>
         <ol>
-          <li>接入 CodePilot 的 `/api/mcp`</li>
-          <li>工具检查器（schema 表单）</li>
-          <li>策略 + 审批 + trace</li>
+          <li>M5：策略 + 审批（危险工具）</li>
+          <li>M6：Skill 打包</li>
+          <li>M7：评测 + 观测</li>
         </ol>
       </div>
     </main>

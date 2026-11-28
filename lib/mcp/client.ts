@@ -70,6 +70,9 @@ export async function callTool(
     return {
       ok: true,
       content: result.content,
+      // MCP 工具级错误（例如文件不存在）不会抛异常，只带 isError 标记；
+      // 这里原样透出，交给调用方（agent runtime / 工具面板）决定怎么展示。
+      isError: result.isError === true,
       latencyMs: Date.now() - start,
     };
   } catch (err) {

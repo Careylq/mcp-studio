@@ -10,7 +10,8 @@
     "mcp:smoke": "tsx scripts/mcp-smoke.ts",
     "mcp:stdio": "tsx scripts/mcp-stdio-smoke.ts",
     "warmup": "tsx scripts/warmup.ts",
-    "test": "tsx --test tests/*.test.ts"
+    "test": "tsx --test tests/*.test.ts",
+    "qa:m4": "bash scripts/qa-m4.sh"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
