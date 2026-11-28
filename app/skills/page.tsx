@@ -860,13 +860,13 @@ export default function SkillsPage() {
                         }`}
                   </span>
                 </button>
-                <Link
+                <a
                   className="skills-item-run"
                   href={`/runs?skillId=${encodeURIComponent(skill.id)}`}
                   title="在 Agent Runs 中运行该 Skill"
                 >
                   运行 →
-                </Link>
+                </a>
               </div>
             ))}
           </div>
