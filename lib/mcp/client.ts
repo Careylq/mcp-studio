@@ -1,45 +1,51 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { closeSession, getClient, withTimeout } from "./session";
 import type { CallResult, ServerConfig, ToolInfo } from "./types";
 
-const TIMEOUT_MS = 60000;
+/** 连接类错误（不是工具本身返回的业务错误），出现时应丢弃缓存会话。 */
+const CONNECTION_ERROR_PATTERN =
+  /not connected|connection closed|connection reset|terminated|fetch failed|econnrefused|econnreset|epipe|socket hang up/i;
 
-function withTimeout<T>(promise: Promise<T>, ms = TIMEOUT_MS): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_, reject) =>
-      setTimeout(() => reject(new Error(`超时（${ms}ms）`)), ms),
-    ),
-  ]);
+/** HTTP 鉴权失败（例如 MCP_TOKEN 变更后旧 transport 仍带着旧 token）。 */
+const AUTH_ERROR_PATTERN = /未授权|unauthorized|forbidden/i;
+
+function isConnectionError(err: unknown): boolean {
+  return err instanceof Error && CONNECTION_ERROR_PATTERN.test(err.message);
 }
 
-async function withClient<T>(
+function isAuthError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const code = (err as { code?: unknown }).code;
+  if (code === 401 || code === 403) return true;
+  return AUTH_ERROR_PATTERN.test(err.message);
+}
+
+/**
+ * 复用 session 里的 Client 执行一次操作。
+ * 失败时若判定为连接断开，则移除缓存，下次调用会自动重连。
+ */
+async function withSessionClient<T>(
   config: ServerConfig,
   fn: (client: Client) => Promise<T>,
 ): Promise<T> {
-  const client = new Client({ name: "mcp-studio", version: "0.1.0" });
-
-  const transport =
-    config.transport === "http"
-      ? new StreamableHTTPClientTransport(new URL(config.url))
-      : new StdioClientTransport({
-          command: config.command,
-          args: config.args,
-          cwd: config.cwd,
-        });
-
-  await withTimeout(client.connect(transport));
+  const client = await getClient(config);
 
   try {
     return await withTimeout(fn(client));
-  } finally {
-    await client.close().catch(() => {});
+  } catch (err) {
+    if (
+      isConnectionError(err) ||
+      isAuthError(err) ||
+      client.transport === undefined
+    ) {
+      await closeSession(config.id).catch(() => {});
+    }
+    throw err;
   }
 }
 
 export async function listTools(config: ServerConfig): Promise<ToolInfo[]> {
-  return withClient(config, async (client) => {
+  return withSessionClient(config, async (client) => {
     const result = await client.listTools();
     return result.tools.map((tool) => ({
       name: tool.name,
@@ -57,7 +63,7 @@ export async function callTool(
   const start = Date.now();
 
   try {
-    const result = await withClient(config, (client) =>
+    const result = await withSessionClient(config, (client) =>
       client.callTool({ name, arguments: args }),
     );
 

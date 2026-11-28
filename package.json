@@ -8,7 +8,9 @@
     "start": "next start",
     "lint": "eslint",
     "mcp:smoke": "tsx scripts/mcp-smoke.ts",
-    "mcp:stdio": "tsx scripts/mcp-stdio-smoke.ts"
+    "mcp:stdio": "tsx scripts/mcp-stdio-smoke.ts",
+    "warmup": "tsx scripts/warmup.ts",
+    "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
