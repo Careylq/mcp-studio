@@ -1,7 +1,7 @@
 /**
- * M4 trace 存储：一次 Agent run 的全部事件（内存版）。
+ * M5 trace 存储：一次 Agent run 的全部事件（内存版）。
  *
- * 契约见 `09-项目二-MCP-Studio/09-M4-设计.md`：
+ * 契约见 `09-项目二-MCP-Studio/09-M4-设计.md` 与 `11-M5-设计.md`：
  * - Run / TraceEvent 类型
  * - 内存存储挂在 globalThis 上（Next dev 热更新不会丢），最多保留 50 条
  * - 不持久化：重启进程即丢 trace（M6 再换 Postgres）
@@ -11,7 +11,13 @@
  *   放在 globalThis 上才能保证不同 route handler / 热更新之间看到同一份数据。
  * - 对外返回的都是副本，避免调用方直接改坏内存里的 run（appendEvent / finishRun 除外，
  *   它们只能通过本模块的函数改）。
+ * - M5 新增 `approval_request` / `approval_decision` 事件类型：
+ *   - `approval_request`：`{ tool, args, approvalId, risk, reason }`
+ *   - `approval_decision`：`{ approvalId, decision: "approve" | "deny", tool }`
  */
+
+import type { RiskLevel } from "@/lib/policy";
+import type { ApprovalDecision } from "@/lib/approvals";
 
 export type RunStatus = "running" | "done" | "error";
 
@@ -20,7 +26,9 @@ export type TraceEventType =
   | "tool_call"
   | "tool_result"
   | "error"
-  | "final";
+  | "final"
+  | "approval_request"
+  | "approval_decision";
 
 export type TraceEvent = {
   id: string;
@@ -34,6 +42,14 @@ export type TraceEvent = {
   latencyMs?: number;
   tokens?: number;
   error?: string;
+  /** approval_request / approval_decision：关联的审批单 id。 */
+  approvalId?: string;
+  /** approval_request：策略判定的风险等级。 */
+  risk?: RiskLevel;
+  /** approval_request：策略给出的理由（展示在审批弹窗）。 */
+  reason?: string;
+  /** approval_decision：人工决定结果。 */
+  decision?: ApprovalDecision;
   createdAt: string;
 };
 

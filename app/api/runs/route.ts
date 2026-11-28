@@ -2,9 +2,12 @@
  * POST /api/runs：发起一次 Agent run，SSE 实时推送 trace。
  * GET  /api/runs：列出历史 run 摘要。
  *
- * 契约（09-M4-设计.md）：
+ * 契约（09-M4-设计.md / 11-M5-设计.md）：
  *   POST body: { task: string(1..2000), serverIds?: string[] }
- *   SSE: event: run | step | done | error
+ *   SSE: event: run | step | approval_required | done | error
+ *
+ * M5：策略判定 require_approval 时推送 `approval_required`，等前端
+ * POST /api/approvals/[id] 决定后流继续（批准执行 / 拒绝记 error）。
  *
  * 认证 / 限流由 middleware 统一处理（未登录 → 401，10 次/分钟）。
  */
@@ -107,11 +110,14 @@ export async function POST(req: Request) {
 
       try {
         // 2) step：runtime 每产生一个 trace 事件就推送一次。
+        //    approval_request / approval_decision 也在 step 里（done.events 可回放）；
+        //    另外单独推 approval_required，前端据此弹审批框。
         const result = await runAgent({
           runId: run.id,
           task,
           serverIds,
           onEvent: (event) => send("step", event),
+          onApprovalRequired: (approval) => send("approval_required", approval),
         });
 
         if (result.status === "done") {

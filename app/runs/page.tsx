@@ -20,6 +20,9 @@ import "./runs.css";
 type RunStatus = "running" | "done" | "error";
 type UiStatus = RunStatus | "idle";
 
+type ApprovalDecision = "approve" | "deny";
+type RiskLevel = "low" | "medium" | "high";
+
 type TraceEvent = {
   id?: string;
   runId?: string;
@@ -33,6 +36,34 @@ type TraceEvent = {
   tokens?: number;
   error?: string;
   createdAt?: string;
+  /** M5 审批事件字段（后端可能放在事件顶层，也可能放在 result 里，解析时都兼容）。 */
+  approvalId?: string;
+  risk?: string;
+  reason?: string;
+  decision?: ApprovalDecision;
+};
+
+/** `approval_required` SSE 事件解析后的待审批项。 */
+type PendingApproval = {
+  approvalId: string;
+  runId?: string;
+  tool: string;
+  args: unknown;
+  risk: string;
+  reason: string;
+};
+
+/** 审批弹窗状态：提交中 / 行内错误 / 已失效（404/409 后只读，只能关闭）。 */
+type ApprovalModalState = {
+  approval: PendingApproval;
+  posting: ApprovalDecision | null;
+  error: string;
+  invalid: string;
+};
+
+type ApprovalNotice = {
+  tone: "ok" | "warn" | "error";
+  text: string;
 };
 
 type RunSummary = {
@@ -77,6 +108,56 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isRunStatus(value: unknown): value is RunStatus {
   return value === "running" || value === "done" || value === "error";
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+/** 后端决策字段可能是 approve/deny，也可能写成 approved/denied，做兼容。 */
+function normalizeDecision(value: unknown): ApprovalDecision | undefined {
+  if (value === "approve" || value === "approved") return "approve";
+  if (value === "deny" || value === "denied") return "deny";
+  return undefined;
+}
+
+function normRisk(value: unknown): RiskLevel | "unknown" {
+  return value === "low" || value === "medium" || value === "high" ? value : "unknown";
+}
+
+const RISK_LABEL: Record<RiskLevel, string> = {
+  low: "低风险",
+  medium: "中风险",
+  high: "高风险",
+};
+
+function riskLabel(risk: unknown): string {
+  const level = normRisk(risk);
+  return level === "unknown" ? `风险未知${typeof risk === "string" ? `（${risk}）` : ""}` : RISK_LABEL[level];
+}
+
+/**
+ * 解析 `approval_required` 事件。
+ * 契约为扁平结构 `{approvalId,runId,tool,args,risk,reason}`；兼容包一层 approval 的写法，
+ * 缺 approvalId 时返回 null（无法提交审批，只能等后续事件）。
+ */
+function normalizeApprovalRequired(
+  data: unknown,
+  fallbackRunId?: string,
+): PendingApproval | null {
+  if (!isRecord(data)) return null;
+  const source = isRecord(data.approval) ? data.approval : data;
+  const approvalId = asString(source.approvalId)?.trim();
+  if (!approvalId) return null;
+
+  return {
+    approvalId,
+    runId: asString(source.runId) ?? fallbackRunId,
+    tool: asString(source.tool) ?? "unknown",
+    args: source.args,
+    risk: asString(source.risk) ?? "unknown",
+    reason: asString(source.reason) ?? "",
+  };
 }
 
 function errorText(err: unknown): string {
@@ -218,6 +299,9 @@ function extractRuns(data: unknown): RunSummary[] {
 
 function normalizeEvent(item: unknown): TraceEvent | null {
   if (!isRecord(item) || typeof item.type !== "string") return null;
+  // M5 审批字段可能直接挂在事件上，也可能被包在 result 里（历史回放两种都要能渲染）。
+  const details = isRecord(item.result) ? item.result : null;
+
   return {
     id: typeof item.id === "string" ? item.id : undefined,
     runId: typeof item.runId === "string" ? item.runId : undefined,
@@ -231,6 +315,10 @@ function normalizeEvent(item: unknown): TraceEvent | null {
     tokens: typeof item.tokens === "number" ? item.tokens : undefined,
     error: typeof item.error === "string" ? item.error : undefined,
     createdAt: typeof item.createdAt === "string" ? item.createdAt : undefined,
+    approvalId: asString(item.approvalId) ?? asString(details?.approvalId),
+    risk: asString(item.risk) ?? asString(details?.risk),
+    reason: asString(item.reason) ?? asString(details?.reason),
+    decision: normalizeDecision(item.decision) ?? normalizeDecision(details?.decision),
   };
 }
 
@@ -349,6 +437,12 @@ function StatusBadge({ status }: { status: UiStatus }) {
   );
 }
 
+function RiskBadge({ risk }: { risk?: string }) {
+  return (
+    <span className={`runs-risk runs-risk-${normRisk(risk)}`}>{riskLabel(risk)}</span>
+  );
+}
+
 function EventHead({
   type,
   tool,
@@ -444,11 +538,190 @@ function TraceEventItem({ event }: { event: TraceEvent }) {
     );
   }
 
+  if (event.type === "approval_request") {
+    const reason = event.reason ?? event.text ?? "";
+    return (
+      <div className="runs-ev runs-ev-approval">
+        <EventHead type="approval_request" tool={event.tool} seq={seq} />
+        <div className="runs-approval-row">
+          <RiskBadge risk={event.risk} />
+          {event.approvalId ? (
+            <span className="runs-approval-id">
+              approvalId <code>{event.approvalId}</code>
+            </span>
+          ) : null}
+          <span className="runs-readonly">只读回放</span>
+        </div>
+        {reason ? <p className="runs-approval-reason">{reason}</p> : null}
+        <pre>{pretty(event.args)}</pre>
+      </div>
+    );
+  }
+
+  if (event.type === "approval_decision") {
+    const approved = event.decision === "approve";
+    const denied = event.decision === "deny";
+    return (
+      <div
+        className={`runs-ev runs-ev-decision ${
+          approved ? "runs-ev-decision-ok" : denied ? "runs-ev-decision-deny" : ""
+        }`}
+      >
+        <EventHead type="approval_decision" tool={event.tool} seq={seq} />
+        <div className="runs-approval-row">
+          <span
+            className={`runs-decision-badge ${
+              approved ? "ok" : denied ? "deny" : "unknown"
+            }`}
+          >
+            {approved ? "已批准" : denied ? "已拒绝" : "审批已处理"}
+          </span>
+          {event.approvalId ? (
+            <span className="runs-approval-id">
+              approvalId <code>{event.approvalId}</code>
+            </span>
+          ) : null}
+          <span className="runs-readonly">只读回放</span>
+        </div>
+        {event.reason ? <p className="runs-approval-reason">{event.reason}</p> : null}
+      </div>
+    );
+  }
+
   // 未知事件类型：保留原始数据，便于排障，不崩溃。
   return (
     <div className="runs-ev">
       <EventHead type={event.type} seq={seq} />
       <pre>{pretty(event)}</pre>
+    </div>
+  );
+}
+
+// ── M5 审批弹窗 ────────────────────────────────────────────
+
+function ApprovalModal({
+  state,
+  onDecide,
+  onClose,
+}: {
+  state: ApprovalModalState;
+  onDecide: (decision: ApprovalDecision) => void;
+  onClose: () => void;
+}) {
+  const approveRef = useRef<HTMLButtonElement | null>(null);
+  const { approval, posting, error, invalid } = state;
+
+  // 打开时聚焦「批准」，键盘可直接确认；危险动作仍需用户主动点击。
+  useEffect(() => {
+    approveRef.current?.focus();
+  }, [approval.approvalId]);
+
+  // 只有审批已失效（404/409）后才允许 Esc 关闭；等待决定时不允许直接关掉。
+  useEffect(() => {
+    if (!invalid) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [invalid, onClose]);
+
+  // 弹窗打开时锁住背景滚动，移动端不会跟着滚。
+  useEffect(() => {
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, []);
+
+  const busy = posting !== null;
+  const disabled = busy || Boolean(invalid);
+
+  return (
+    <div className="runs-modal-backdrop">
+      <div
+        className="runs-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="runs-approval-title"
+        aria-describedby="runs-approval-desc"
+      >
+        <div className="runs-modal-head">
+          <div>
+            <h2 id="runs-approval-title" className="runs-modal-title">
+              需要人工审批
+            </h2>
+            <p id="runs-approval-desc" className="runs-modal-sub">
+              Agent 要执行危险工具，批准后才会继续执行并写入 trace。
+            </p>
+          </div>
+          <RiskBadge risk={approval.risk} />
+        </div>
+
+        <div className="runs-approval-row runs-approval-tool">
+          <code className="runs-tool">{approval.tool}</code>
+          {approval.runId ? (
+            <span className="muted">
+              run <code>{approval.runId}</code>
+            </span>
+          ) : null}
+        </div>
+
+        {approval.reason ? (
+          <p className="runs-approval-reason">{approval.reason}</p>
+        ) : null}
+
+        <div className="runs-approval-section">
+          <span className="runs-approval-label">参数（args）</span>
+          <pre className="runs-approval-args">{pretty(approval.args, 2000)}</pre>
+        </div>
+
+        <div className="runs-approval-row runs-approval-foot">
+          <span className="muted">
+            approvalId <code>{approval.approvalId}</code>
+          </span>
+          <span className="muted">5 分钟未决定会自动拒绝</span>
+        </div>
+
+        {invalid ? (
+          <div className="runs-approval-invalid" role="alert">
+            {invalid}
+          </div>
+        ) : error ? (
+          <div className="error runs-approval-invalid" role="alert">
+            {error}
+          </div>
+        ) : null}
+
+        {invalid ? (
+          <div className="runs-modal-actions">
+            <button type="button" className="runs-btn runs-btn-ghost" onClick={onClose}>
+              关闭
+            </button>
+          </div>
+        ) : (
+          <div className="runs-modal-actions">
+            <button
+              ref={approveRef}
+              type="button"
+              className="runs-btn runs-btn-approve"
+              onClick={() => onDecide("approve")}
+              disabled={disabled}
+            >
+              {posting === "approve" ? "提交中…" : "批准执行"}
+            </button>
+            <button
+              type="button"
+              className="runs-btn runs-btn-deny"
+              onClick={() => onDecide("deny")}
+              disabled={disabled}
+            >
+              {posting === "deny" ? "提交中…" : "拒绝"}
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -474,6 +747,14 @@ export default function RunsPage() {
   const [runId, setRunId] = useState<string | undefined>(undefined);
   const [headTask, setHeadTask] = useState("");
   const [streaming, setStreaming] = useState(false);
+
+  // M5 审批
+  const [approvalModal, setApprovalModal] = useState<ApprovalModalState | null>(null);
+  const [approvalNotice, setApprovalNotice] = useState<ApprovalNotice | null>(null);
+  /** 待审批项：供 SSE 回调 / 流结束时判断（state 在闭包里可能过期）。 */
+  const pendingApprovalRef = useRef<PendingApproval | null>(null);
+  /** 正在提交的决定；提交中遇到流结束不抢着关弹窗。 */
+  const postingRef = useRef<ApprovalDecision | null>(null);
 
   // 历史
   const [history, setHistory] = useState<RunSummary[]>([]);
@@ -586,6 +867,114 @@ export default function RunsPage() {
     );
   }
 
+  // ── M5 审批 ─────────────────────────────────────────────
+
+  function openApproval(next: PendingApproval) {
+    pendingApprovalRef.current = next;
+    postingRef.current = null;
+    setApprovalNotice(null);
+    setApprovalModal({ approval: next, posting: null, error: "", invalid: "" });
+  }
+
+  function closeApproval(notice?: ApprovalNotice) {
+    pendingApprovalRef.current = null;
+    postingRef.current = null;
+    setApprovalModal(null);
+    if (notice) setApprovalNotice(notice);
+  }
+
+  /** 流结束 / 连接中断而审批还没提交时：弹窗关掉，提示审批已失效。 */
+  function expireApproval(text: string) {
+    if (!pendingApprovalRef.current) return;
+    pendingApprovalRef.current = null;
+    postingRef.current = null;
+    setApprovalModal(null);
+    setApprovalNotice({ tone: "error", text });
+  }
+
+  /**
+   * 提交审批决定：POST /api/approvals/[id]。
+   * 不 abort 正在读的 SSE 流 —— 流继续渲染后续 step / done。
+   */
+  async function submitApproval(decision: ApprovalDecision) {
+    const target = pendingApprovalRef.current;
+    if (!target || postingRef.current) return;
+
+    postingRef.current = decision;
+    setApprovalModal((prev) =>
+      prev ? { ...prev, posting: decision, error: "" } : prev,
+    );
+
+    try {
+      const res = await fetch(
+        `/api/approvals/${encodeURIComponent(target.approvalId)}`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({ decision }),
+        },
+      );
+
+      if (res.status === 401) {
+        closeApproval();
+        goLogin();
+        return;
+      }
+
+      if (res.ok) {
+        // 审批成功：关弹窗，SSE 流保持打开，后续 step / done 照常渲染。
+        if (pendingApprovalRef.current?.approvalId === target.approvalId) {
+          closeApproval({
+            tone: "ok",
+            text:
+              decision === "approve"
+                ? `已批准 ${target.tool}，Agent 继续执行…`
+                : `已拒绝 ${target.tool}，拒绝原因会写回 Agent 并留在 trace。`,
+          });
+        }
+        return;
+      }
+
+      const message = await responseError(res);
+
+      if (res.status === 404 || res.status === 409) {
+        // 审批不存在 / 已被处理：不能重试，弹窗转为只读失效态并说明原因。
+        if (pendingApprovalRef.current?.approvalId === target.approvalId) {
+          pendingApprovalRef.current = null;
+          setApprovalModal((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  posting: null,
+                  error: "",
+                  invalid: `审批已失效（HTTP ${res.status}）：${message}`,
+                }
+              : prev,
+          );
+        }
+        return;
+      }
+
+      setApprovalModal((prev) =>
+        prev ? { ...prev, posting: null, error: message || "提交审批失败" } : prev,
+      );
+    } catch (err) {
+      setApprovalModal((prev) =>
+        prev
+          ? { ...prev, posting: null, error: `提交审批失败：${errorText(err)}` }
+          : prev,
+      );
+    } finally {
+      postingRef.current = null;
+      setApprovalModal((prev) =>
+        prev && prev.posting ? { ...prev, posting: null } : prev,
+      );
+    }
+  }
+
   async function runAgent() {
     const trimmed = task.trim();
     if (!trimmed || streaming || selectedServers.length === 0) return;
@@ -596,6 +985,7 @@ export default function RunsPage() {
     setStreaming(true);
     setStatus("running");
     setError("");
+    setApprovalNotice(null);
     setEvents([]);
     setFinalText("");
     setTokens(undefined);
@@ -603,12 +993,18 @@ export default function RunsPage() {
     setSelectedRunId(undefined);
     setHeadTask(trimmed);
 
+    // 当前流的 runId：approval_required 没带 runId 时兜底显示。
+    let liveRunId: string | undefined;
+
     const handleFrame = (event: string, data: unknown) => {
       const record = isRecord(data) ? data : null;
 
       if (event === "run") {
         if (record) {
-          if (typeof record.runId === "string") setRunId(record.runId);
+          if (typeof record.runId === "string") {
+            liveRunId = record.runId;
+            setRunId(record.runId);
+          }
           if (typeof record.task === "string") setHeadTask(record.task);
         }
         return;
@@ -624,9 +1020,19 @@ export default function RunsPage() {
         return;
       }
 
+      if (event === "approval_required") {
+        // M5：危险工具挂起等人工审批。弹窗打开期间 SSE 流继续读取，绝不 abort。
+        const pending = normalizeApprovalRequired(data, liveRunId);
+        if (pending) openApproval(pending);
+        return;
+      }
+
       if (event === "done") {
         if (record) {
-          if (typeof record.id === "string") setRunId(record.id);
+          if (typeof record.id === "string") {
+            liveRunId = record.id;
+            setRunId(record.id);
+          }
           if (typeof record.final === "string") setFinalText(record.final);
           if (typeof record.tokens === "number") setTokens(record.tokens);
           if (Array.isArray(record.events)) {
@@ -695,12 +1101,24 @@ export default function RunsPage() {
 
       const { terminal } = await consumeSse(res, handleFrame);
 
+      // 审批还没提交、流却结束了：审批已失效，关弹窗并说明（提交中的请求不抢）。
+      if (pendingApprovalRef.current && !postingRef.current) {
+        expireApproval(
+          terminal
+            ? "审批已失效：运行已结束，未等到审批决定（可能已超时自动拒绝）。"
+            : "审批已失效/连接中断：未等到审批决定，SSE 流已关闭，请重新运行。",
+        );
+      }
+
       if (!terminal && !controller.signal.aborted) {
         setStatus("error");
         setError("连接中断：未收到 done / error 事件，后端可能提前结束或出错。");
       }
     } catch (err) {
       if (controller.signal.aborted) return;
+      if (pendingApprovalRef.current && !postingRef.current) {
+        expireApproval("审批已失效/连接中断：请求失败，未等到审批决定，请重新运行。");
+      }
       setStatus("error");
       setError(`运行失败：${errorText(err)}`);
     } finally {
@@ -765,7 +1183,7 @@ export default function RunsPage() {
           </Link>
           <h1>Agent Runs</h1>
           <p className="sub">
-            输入任务，Agent 自己选工具、执行、观察并留下可回放的 trace（M4）。
+            输入任务，Agent 自己选工具、执行、观察并留下可回放的 trace；危险工具会先弹窗等待人工审批（M5）。
           </p>
         </div>
         <div className="runs-head-actions">
@@ -824,6 +1242,15 @@ export default function RunsPage() {
           {error ? (
             <div className="error runs-error" role="alert">
               {error}
+            </div>
+          ) : null}
+
+          {approvalNotice ? (
+            <div
+              className={`runs-notice runs-notice-${approvalNotice.tone}`}
+              role="status"
+            >
+              {approvalNotice.text}
             </div>
           ) : null}
 
@@ -943,6 +1370,14 @@ export default function RunsPage() {
           </div>
         </section>
       </div>
+
+      {approvalModal ? (
+        <ApprovalModal
+          state={approvalModal}
+          onDecide={(decision) => void submitApproval(decision)}
+          onClose={() => closeApproval()}
+        />
+      ) : null}
     </main>
   );
 }

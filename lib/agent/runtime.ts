@@ -1,5 +1,5 @@
 /**
- * M4 Agent Runtime：plan → select → execute → observe → retry。
+ * M5 Agent Runtime：plan → policy → execute（或审批挂起）→ observe → retry。
  *
  * 循环（最多 6 步）：
  *   messages = [system, user(task)]
@@ -10,9 +10,15 @@
  *     else: trace final → 结束
  *   超过 6 步：trace error → run error
  *
- * 设计约束（见 09-M4-设计.md）：
+ * M5 在「执行工具前」统一过策略（`lib/policy.ts`）：
+ * - allow            → 直接执行
+ * - deny             → trace error（“策略拒绝…”），回填错误给模型，继续下一步
+ * - require_approval → trace approval_request → SSE approval_required → await promise
+ *                      → trace approval_decision → approve 则执行 / deny 则 trace error 后继续
+ *
+ * 设计约束（见 09-M4-设计.md、11-M5-设计.md）：
  * - 工具执行复用 `lib/mcp/client.ts` 的会话缓存（不重复建连）
- * - M4 不暴露 ops 的 deploy / rollback（留给 M5 审批）
+ * - M4 的 BLOCKED_TOOL_NAMES 硬黑名单已删除；ops 的 deploy / rollback 改为策略审批
  * - 默认 server：codepilot + demo
  * - 工具失败以 `{ ok:false, error }` 回填，模型可重试
  */
@@ -20,6 +26,12 @@
 import type { ServerConfig, ToolInfo } from "@/lib/mcp/types";
 import { callTool, listTools } from "@/lib/mcp/client";
 import { getServer, SERVERS } from "@/lib/mcp/registry";
+import { createApproval } from "@/lib/approvals";
+import {
+  decide,
+  type PolicyDecision,
+  type RiskLevel,
+} from "@/lib/policy";
 import {
   appendEvent,
   finishRun,
@@ -41,8 +53,11 @@ export const MAX_STEPS = 6;
 /** 默认 server：codepilot（代码检索）+ demo（安全工具）。 */
 export const DEFAULT_SERVER_IDS = ["codepilot", "demo"] as const;
 
-/** M4 不暴露的危险工具（M5 接审批后再放开）。 */
-export const BLOCKED_TOOL_NAMES = ["deploy", "rollback"] as const;
+/**
+ * @deprecated M5 起工具是否可以执行由 `lib/policy.ts` 决定，运行时不再维护硬黑名单。
+ * 这里保留一个空数组只为兼容 M4 的测试文件（`tests/runtime.test.ts` 由 T15 更新），
+ * 运行时不读取它；T15 更新测试后应随本常量一起删除。
+ */
 
 /** 回填给模型的单次工具结果上限（防止上下文爆炸）。 */
 export const TOOL_RESULT_MAX_CHARS = 12_000;
@@ -58,8 +73,22 @@ const SYSTEM_PROMPT = `你是 MCP Studio 的代码助手 Agent。你可以调用
 3. 搜索结果指向文件后，如果任务需要确认实现细节，再调用 read_file 读取该文件的完整内容，不要只凭搜索片段下结论。
 4. 工具返回错误（例如超时、未索引）时，阅读错误信息，换参数或换工具再试一次；仍然失败就如实告诉用户。
 5. 最多 6 步，请高效使用工具，不要无意义地重复同样的调用。
-6. 不允许调用 deploy / rollback（M4 未开放审批）。
+6. 写文件工具（write_file / edit_file 等）会被策略直接拒绝；deploy / rollback 属于高危操作，调用时会挂起等待人工审批，审批拒绝后不要重复调用同一个工具，应向用户说明被拒绝。
 7. 最终回答用中文，必须写明依据：涉及文件时给出文件路径（例如 lib/tools.ts）以及行号/符号；不要编造未验证的内容。`;
+
+/**
+ * `approval_required` SSE 事件的 payload（M5 契约）：
+ * runtime 在策略判定 require_approval 后通过 `onApprovalRequired` 回调交给 route，
+ * route 原样推入 SSE。
+ */
+export type ApprovalRequiredPayload = {
+  approvalId: string;
+  runId: string;
+  tool: string;
+  args: unknown;
+  risk: RiskLevel;
+  reason: string;
+};
 
 /** 一次 run 的输入。 */
 export type RunAgentInput = {
@@ -68,6 +97,11 @@ export type RunAgentInput = {
   serverIds: string[];
   /** 每个新 trace 事件都会回调一次（route 用它写 SSE）。 */
   onEvent?: (event: TraceEvent) => void;
+  /**
+   * 策略判定为 require_approval 时回调（route 用它推 SSE `approval_required`）。
+   * 回调只负责通知，不参与 await；approval 本身由 runtime 等待。
+   */
+  onApprovalRequired?: (payload: ApprovalRequiredPayload) => void;
 };
 
 export type RunAgentResult = {
@@ -248,10 +282,8 @@ export async function runAgent(input: RunAgentInput): Promise<RunAgentResult> {
     }
 
     for (const tool of tools) {
-      if ((BLOCKED_TOOL_NAMES as readonly string[]).includes(tool.name)) {
-        // M4 不暴露危险工具：既不给模型 schema，也拒绝执行。
-        continue;
-      }
+      // M5：不再按硬黑名单过滤工具。ops 的 deploy / rollback 也交给模型，
+      // 执行前由 `lib/policy.ts` 判定（require_approval → 人工审批）。
       if (toolByName.has(tool.name)) continue;
 
       const entry: ToolEntry = { tool, server };
@@ -274,7 +306,63 @@ export async function runAgent(input: RunAgentInput): Promise<RunAgentResult> {
     { role: "user", content: task },
   ];
 
-  // 2) 主循环：模型 → 工具 → 观察 → 下一轮。
+  /**
+   * 请求人工审批：创建审批单 → trace approval_request → 回调 route 推 SSE
+   * `approval_required` → 挂起等 promise（5 分钟超时自动 deny）→ trace approval_decision。
+   *
+   * @returns true = 批准执行；false = 拒绝 / 超时。
+   */
+  const requestApproval = async (
+    toolName: string,
+    toolArgs: Record<string, unknown>,
+    policy: PolicyDecision,
+  ): Promise<boolean> => {
+    const pending = createApproval({
+      runId,
+      tool: toolName,
+      args: toolArgs,
+      risk: policy.risk,
+      reason: policy.reason,
+    });
+
+    emit({
+      type: "approval_request",
+      tool: toolName,
+      args: toolArgs,
+      approvalId: pending.id,
+      risk: policy.risk,
+      reason: policy.reason,
+    });
+
+    if (input.onApprovalRequired) {
+      try {
+        input.onApprovalRequired({
+          approvalId: pending.id,
+          runId,
+          tool: toolName,
+          args: toolArgs,
+          risk: policy.risk,
+          reason: policy.reason,
+        });
+      } catch {
+        // SSE 端已断开：审批仍可通过 POST /api/approvals/[id] 完成，继续等 promise。
+      }
+    }
+
+    // 挂起等待人工决定；客户端断开 / 5 分钟超时都会在这里 settle 成 false。
+    const approved = await pending.promise;
+
+    emit({
+      type: "approval_decision",
+      tool: toolName,
+      approvalId: pending.id,
+      decision: approved ? "approve" : "deny",
+    });
+
+    return approved;
+  };
+
+  // 2) 主循环：模型 → 策略 → 工具（或审批）→ 观察 → 下一轮。
   for (let step = 1; step <= MAX_STEPS; step += 1) {
     let response;
     try {
@@ -340,31 +428,44 @@ export async function runAgent(input: RunAgentInput): Promise<RunAgentResult> {
       let toolErrorText: string | undefined;
       let failure: string | undefined;
 
-      if ((BLOCKED_TOOL_NAMES as readonly string[]).includes(name)) {
-        failure = `M4 不允许调用 ${name}（需要 M5 审批）`;
-      } else if (!entry) {
+      if (!entry) {
         failure = `工具未注册：${name}`;
       } else if (!args) {
         failure = `工具参数不是合法 JSON 对象：${call.function.arguments.slice(0, 200)}`;
       } else {
-        try {
-          const result = await callTool(entry.server, name, args);
-          latencyMs = result.latencyMs;
-          if (result.ok) {
-            const text = toolContentToText(result.content);
-            if (result.isError) {
-              // 工具业务失败（例如 read_file 文件不存在）：调用成功但结果标了 isError。
-              // 记成 trace error，并把服务端错误文本原样回填给模型，让它换方式重试。
-              toolErrorText = text.trim() || `工具 ${name} 返回错误`;
+        // M5：执行前统一过策略 —— allow 直接执行；deny 记 error 后继续；
+        // require_approval 挂起等人工决定，批准后才真正调用工具。
+        const policy = decide(name);
+
+        let approved = true;
+        if (policy.action === "deny") {
+          approved = false;
+          failure = `策略拒绝：${policy.reason}`;
+        } else if (policy.action === "require_approval") {
+          approved = await requestApproval(name, args, policy);
+          if (!approved) failure = `已拒绝执行 ${name}`;
+        }
+
+        if (approved) {
+          try {
+            const result = await callTool(entry.server, name, args);
+            latencyMs = result.latencyMs;
+            if (result.ok) {
+              const text = toolContentToText(result.content);
+              if (result.isError) {
+                // 工具业务失败（例如 read_file 文件不存在）：调用成功但结果标了 isError。
+                // 记成 trace error，并把服务端错误文本原样回填给模型，让它换方式重试。
+                toolErrorText = text.trim() || `工具 ${name} 返回错误`;
+              } else {
+                ok = true;
+                resultText = text;
+              }
             } else {
-              ok = true;
-              resultText = text;
+              failure = result.error ?? "工具调用失败";
             }
-          } else {
-            failure = result.error ?? "工具调用失败";
+          } catch (err) {
+            failure = errorMessage(err);
           }
-        } catch (err) {
-          failure = errorMessage(err);
         }
       }
 

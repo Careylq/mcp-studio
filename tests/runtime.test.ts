@@ -3,7 +3,7 @@
  *
  * 覆盖 M4 契约里可以离线校验的部分（09-M4-设计.md 第三、四节）：
  * - `toModelTools`：MCP ToolInfo → OpenAI function tool schema
- * - ops 的 deploy / rollback 在 M4 被 BLOCKED_TOOL_NAMES 拦截（留给 M5 审批）
+ * - ops 的 deploy / rollback 在 M5 起不再被硬黑名单拦截，改由 lib/policy.ts 审批（见 tests/policy.test.ts）
  * - `normalizeServerIds`：serverIds 校验 / 去重 / 默认值
  * - runtime / model 的常量与默认 server 选择
  *
@@ -16,7 +16,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  BLOCKED_TOOL_NAMES,
   DEFAULT_SERVER_IDS,
   MAX_STEPS,
   TOOL_RESULT_MAX_CHARS,
@@ -140,18 +139,6 @@ test("toModelTools：空工具列表返回空数组", () => {
   assert.deepEqual(toModelTools([]), []);
 });
 
-// ── ops 危险工具在 M4 不暴露 ────────────────────────────────────────────────
-
-test("BLOCKED_TOOL_NAMES 覆盖 ops 的 deploy / rollback（M4 留给 M5 审批）", () => {
-  assert.deepEqual([...BLOCKED_TOOL_NAMES], ["deploy", "rollback"]);
-  for (const name of ["deploy", "rollback"]) {
-    assert.ok(
-      (BLOCKED_TOOL_NAMES as readonly string[]).includes(name),
-      `${name} 应被 M4 拦截`,
-    );
-  }
-});
-
 test("runtime 默认 server 不含 ops（安全默认：codepilot + demo）", () => {
   assert.deepEqual([...DEFAULT_SERVER_IDS], ["codepilot", "demo"]);
   assert.equal(
@@ -224,9 +211,9 @@ test("normalizeServerIds：非数组 → 返回 error + 默认 server（route �
   assert.deepEqual(result.serverIds, ["codepilot", "demo"]);
 });
 
-test("normalizeServerIds：ops 是已注册 server（可选；deploy/rollback 由 BLOCKED_TOOL_NAMES 拦截）", () => {
-  // 注：runAgent 里「先按 BLOCKED_TOOL_NAMES 过滤工具、再交给模型」的逻辑需要真实 MCP
-  // 连接才能端到端触发，未在离线单测覆盖；这里锁定过滤名单与安全的默认 server 选择，
+test("normalizeServerIds：ops 是已注册 server（可选；deploy/rollback 由策略审批）", () => {
+  // 注：runAgent 里「执行前过 lib/policy.ts、require_approval 时挂起等审批」的逻辑需要
+  // 真实 MCP 连接 + 模型才能端到端触发，由 scripts/qa-m5.sh 覆盖；这里锁定 ops 可选，
   // runtime 正常路径（search_code + read_file）由 scripts/qa-m4.sh 端到端覆盖。
   const result = normalizeServerIds(["ops"]);
   assert.deepEqual(result.serverIds, ["ops"]);

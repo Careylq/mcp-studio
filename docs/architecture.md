@@ -1,12 +1,12 @@
-# MCP Studio 架构（M4 + Sprint 1）
+# MCP Studio 架构（M4 + M5 当前版本 + Sprint 1）
 
-> M4 已合并；M1–M3 与 Sprint 1 为已提交基线。
+> M4 已合并；M1–M3 与 Sprint 1 为已提交基线。M5（策略 / 审批）已合并，PM review pending。
 
 ## 目标
 
 让 Agent 安全地使用 MCP 工具：接入 server → 发现工具 → 策略 / 审批 → trace → Skill 打包。
 
-## 当前状态：M1 → M4，Sprint 1 鉴权 / 会话复用
+## 当前状态：M1 → M5，Sprint 1 鉴权 / 会话复用
 
 | 阶段 | 状态 | 交付 |
 |---|---|---|
@@ -16,8 +16,9 @@
 | Sprint 1 鉴权 / 限流 | ✅ 已合并 | `middleware.ts`、`lib/auth.ts`、`lib/rate-limit.ts`、`app/api/login/route.ts`、`app/login/page.tsx`、CodePilot `MCP_TOKEN` 校验、`/api/mcp/ops` 路由级 Bearer 校验 |
 | Sprint 1 会话复用 | ✅ 已合并 | `lib/mcp/session.ts` 按 server 复用 Client / stdio 子进程，`MCP_TOKEN` 透传；`scripts/session-smoke.ts` 验证 |
 | M4 Agent Runtime + trace | ✅ 已合并 | `lib/trace.ts`（内存 trace）、`lib/agent/model.ts`（OpenAI 兼容模型 + 工具 schema）、`lib/agent/runtime.ts`（最多 6 步的 Agent 循环）、`app/api/runs/*`（SSE / 历史 / 回放）、`/runs` 页面；middleware 加 `/api/runs` 保护 / 限流。 |
+| M5 策略 / 审批 | ✅ 已合并 | `lib/policy.ts`（策略引擎）、`lib/approvals.ts`（审批状态 + 超时）、runtime 策略钩子 + 挂起 / 恢复、trace `approval_*` 事件、`app/api/approvals/[id]`（POST / GET）、`/runs` 审批弹窗；middleware 保护 `/api/approvals`。 |
 
-> Sprint 1 与 M4 均已合并；以下描述以当前代码为准。
+> Sprint 1、M4、M5 均已合并；下文描述以当前代码为准。
 
 ## 总览
 
@@ -27,14 +28,17 @@
       ▼
 Next.js 16 App Router（:3000）
       ├── /studio 工具检查器 ──────────────┐
-      ├── /runs Agent 控制台（M4）         │
-      │      │ POST /api/runs（SSE）       │
-      │      ▼                             │
-      │   lib/agent/runtime.ts（≤ 6 步）   │
+      ├── /runs Agent 控制台（M4；M5 加审批弹窗）
+      │      │ POST /api/runs（SSE，M5 加 approval_required）
+      │      ▼
+      │   lib/agent/runtime.ts（≤ 6 步）
+      │      ├── lib/policy.ts（M5：执行前 allow / deny / require_approval）
+      │      ├── lib/approvals.ts（M5：挂起 await + 超时 / POST 决定恢复）
       │      ├── lib/agent/model.ts         │  OpenAI 兼容模型
-      │      ├── lib/trace.ts               │  globalThis 内存 trace
+      │      ├── lib/trace.ts               │  globalThis 内存 trace（M5 加审批事件）
       │      └── lib/mcp/client.ts（callTool）
-      │                                    │
+      │
+      ├── /api/approvals/[id]（M5：POST 决定 / GET 状态；middleware 保护 + 限流）
       └── /api/mcp/servers/*（middleware：ACCESS_CODE 校验 + 每 IP 限流）
              │
              ▼
@@ -51,12 +55,13 @@ Next.js 16 App Router（:3000）
 - `filesystem` 走 **stdio**，由 Studio 侧拉起子进程，根目录限定在 `./sandbox`。
 - `codepilot` 是独立应用（另一个仓库 / 进程，默认 3001），Studio 作为 MCP client 连接它；设置 `MCP_TOKEN` 时 client 会带 `Authorization: Bearer <MCP_TOKEN>`。
 - M4 的 Agent 循环不新建连接：工具调用复用 `lib/mcp/session.ts` 的 session；trace 只写进程内内存（不落盘、不跨实例）。
+- M5 在 `callTool` 之前插入策略与审批：`deny` 直接拒绝，`require_approval` 挂起 run 并等 `/api/approvals/[id]` 的决定；审批状态同样只在进程内。
 
 ## 模块
 
 | 模块 | 文件 | 职责 |
 |---|---|---|
-| 访问守卫 + 限流 | `middleware.ts` | 配置 `ACCESS_CODE` 后校验 `ms_auth` cookie（SHA-256 + 近似常量时间比较）；页面未登录 307 到 `/login?next=...`，API 401 JSON；`/api/mcp/servers` 60 次/分/IP、`/api/mcp/servers/*/call` 20 次/分/IP；M4 把 `/runs`、`/api/runs/:path*` 加入 matcher：页面 307、API 401，`POST /api/runs` 10 次/分/IP、`GET /api/runs` / `GET /api/runs/[id]` 60 次/分/IP；未配置 `ACCESS_CODE` 时放行并打印一次警告 |
+| 访问守卫 + 限流 | `middleware.ts` | 配置 `ACCESS_CODE` 后校验 `ms_auth` cookie（SHA-256 + 近似常量时间比较）；页面未登录 307 到 `/login?next=...`，API 401 JSON；`/api/mcp/servers` 60 次/分/IP、`/api/mcp/servers/*/call` 20 次/分/IP；M4 把 `/runs`、`/api/runs/:path*` 加入 matcher：页面 307、API 401，`POST /api/runs` 10 次/分/IP、`GET /api/runs` / `GET /api/runs/[id]` 60 次/分/IP；M5 把 `/api/approvals/:path*` 加入 matcher（未登录 401），`POST /api/approvals/[id]` 30 次/分/IP、`GET /api/approvals/[id]` 60 次/分/IP；未配置 `ACCESS_CODE` 时放行并打印一次警告 |
 | 认证工具 | `lib/auth.ts` | `AUTH_COOKIE = "ms_auth"`、7 天有效期、`accessToken()`（SHA-256 hex）、`safeEqual()`（不提前返回的比较） |
 | 限流器 | `lib/rate-limit.ts` | 进程内固定窗口计数（默认 60s），`checkRateLimit()` / `resetRateLimits()`，定期清理过期桶 |
 | 登录 API | `app/api/login/route.ts` | `POST { code }`；未配置 `ACCESS_CODE` 时直接 `{ ok: true }`；口令错误 401；成功写 httpOnly `ms_auth`（生产 `Secure`） |
@@ -68,12 +73,15 @@ Next.js 16 App Router（:3000）
 | server 列表 API | `app/api/mcp/servers/route.ts` | GET → `[{ id, name, transport }]`（不建 MCP 连接） |
 | 工具发现 API | `app/api/mcp/servers/[id]/tools/route.ts` | GET → `listTools()`；404（server 不存在）/ 500（连接或发现失败） |
 | 工具调用 API | `app/api/mcp/servers/[id]/call/route.ts` | POST `{ name, args }` → `callTool()`，返回 `{ ok, content?, error?, latencyMs }` |
-| 内存 trace | `lib/trace.ts` | M4：`Run` / `TraceEvent` 类型；`globalThis.__mcpStudioRuns__` 上的 `Map<runId, Run>`（最多 50 条）；`createRun()` / `appendEvent()`（`seq` 自增）/ `getRun()` / `listRuns()` / `finishRun()`；**重启即丢** |
+| 内存 trace | `lib/trace.ts` | M4：`Run` / `TraceEvent` 类型；`globalThis.__mcpStudioRuns__` 上的 `Map<runId, Run>`（最多 50 条）；`createRun()` / `appendEvent()`（`seq` 自增）/ `getRun()` / `listRuns()` / `finishRun()`；**重启即丢**。M5：`TraceEventType` 增加 `approval_request` / `approval_decision`，事件可选带 `approvalId` / `risk` / `reason` / `decision` |
 | 模型调用 | `lib/agent/model.ts` | M4：OpenAI 兼容 Chat Completions（`OPENAI_API_KEY` / `OPENAI_BASE_URL` / `MODEL`，默认 `deepseek-chat`）；MCP `ToolInfo` → OpenAI function schema；返回 `{ content, toolCalls, usage }` |
-| Agent 运行时 | `lib/agent/runtime.ts` | M4：最多 6 步的 plan → select → execute → observe → retry 循环；工具调用复用 `lib/mcp/client.ts` 的 session；失败回填 `{ ok:false, error }` 供模型重试；排除 ops 的 `deploy` / `rollback`；默认 server `codepilot` + `demo` |
-| run API（SSE + 历史） | `app/api/runs/route.ts` | M4：`POST { task, serverIds? }`（task 1–2000 字符）→ `text/event-stream`（`run` / `step` / `done` / `error`）；`GET` → 历史摘要 `{ runs: [{ id, task, status, tokens, createdAt, eventCount }] }`；middleware 保护，POST 10 次/分/IP、GET 60 次/分/IP |
+| 策略引擎 | `lib/policy.ts` | M5：`decide(toolName)` 按顺序匹配规则 → `{ action, risk, reason }`；写文件类 `deny`（high）、`deploy` / `rollback` `require_approval`（high）、其余 `allow`（low / medium）；规则代码配置 |
+| 审批状态 | `lib/approvals.ts` | M5：`globalThis.__mcpStudioApprovals__` 上的 `Map<approvalId, Approval>`；`createApproval()` → `{ id, promise }`、`resolveApproval()`（approve / deny，重复处理/不存在返回失败）、`getApproval()`、`listApprovals()`；5 分钟超时自动 deny；**重启即丢** |
+| Agent 运行时 | `lib/agent/runtime.ts` | M4：最多 6 步的 plan → select → execute → observe → retry 循环；工具调用复用 `lib/mcp/client.ts` 的 session；失败回填 `{ ok:false, error }` 供模型重试；默认 server `codepilot` + `demo`。M5：执行前调用 `decide()`；`deny` 直接拒绝，`require_approval` 写 `approval_request` → 推 SSE → `await` 审批 → 写 `approval_decision`；M4 的 `BLOCKED_TOOL_NAMES` 不再生效 |
+| run API（SSE + 历史） | `app/api/runs/route.ts` | M4：`POST { task, serverIds? }`（task 1–2000 字符）→ `text/event-stream`（`run` / `step` / `done` / `error`）；`GET` → 历史摘要 `{ runs: [{ id, task, status, tokens, createdAt, eventCount }] }`；middleware 保护，POST 10 次/分/IP、GET 60 次/分/IP。M5：给 runtime 注入审批回调，追加 `approval_required` SSE 事件 |
+| 审批 API | `app/api/approvals/[id]/route.ts` | M5：`POST { decision: "approve" \| "deny" }` → 解析审批 promise，返回 `{ ok, approvalId, decision, status }`；未知 404、已处理（含超时）409、decision 非法 400。`GET` → 完整审批单（`status`：`pending` / `approved` / `denied`）；middleware 保护 + `POST` 30 次/分/IP、`GET` 60 次/分/IP |
 | run 回放 API | `app/api/runs/[id]/route.ts` | M4：`GET` → 完整 `Run`（含 `events`）；不存在 404 |
-| Agent 控制台 | `app/runs/page.tsx` | M4：任务输入、server 多选（默认 codepilot + demo）、Run 按钮、按 `seq` 渲染的 trace timeline、历史 run 侧栏回放、`running` / `done` / `error` 状态；401 跳 `/login` |
+| Agent 控制台 | `app/runs/page.tsx` | M4：任务输入、server 多选（默认 codepilot + demo）、Run 按钮、按 `seq` 渲染的 trace timeline、历史 run 侧栏回放、`running` / `done` / `error` 状态；401 跳 `/login`。M5：收到 `approval_required` 弹审批框（tool / risk / args / reason，批准 / 拒绝，提交中禁用），历史回放把 `approval_request` / `approval_decision` 渲染成只读卡片 |
 | demo MCP server | `app/api/mcp/demo/route.ts` | 暴露 `echo(text)`、`add(a, b)`；每请求新建无状态 server + transport |
 | ops MCP server | `app/api/mcp/ops/route.ts` | 暴露 `status`、`deploy(env, version)`、`rollback(env, version)`；**mock，无真实部署**；设置 `MCP_TOKEN` 时路由内校验 Bearer（本路由不在 middleware matcher 内） |
 | 工具检查器 | `app/studio/page.tsx` | 拉取 server / tool schema，按 string / number / boolean / enum / array / object 渲染表单，调用并展示结果 + 耗时 |
@@ -82,6 +90,7 @@ Next.js 16 App Router（:3000）
 | 冒烟：stdio | `scripts/mcp-stdio-smoke.ts` | 拉起 `@modelcontextprotocol/server-filesystem`，读取 `sandbox/hello.md` |
 | 冒烟：会话复用 | `scripts/session-smoke.ts` | demo 连续 `listTools` / `add`、filesystem 连续 `listTools`，断言同一 session / 子进程复用并对比耗时 |
 | Warmup | `scripts/warmup.ts` | 自动加载 `.env` / `.env.local`；按 `ACCESS_CODE` 先登录；检查 `/api/mcp/servers`、demo / codepilot tools；打印耗时，失败退出 1 |
+| M5 冒烟 | `scripts/qa-m5.sh` | M5（，QA 提供）：登录 → deploy 任务收到 `approval_required` → 批准后继续 / 拒绝后不执行 → 写文件被策略 deny → 404 / 401 检查；`pnpm qa:m5` |
 | 根布局 / 样式 | `app/layout.tsx`、`app/globals.css`、`app/page.module.css` | 全局样式（检查器样式在 `globals.css`） |
 
 ## 传输
@@ -107,8 +116,8 @@ Next.js 16 App Router（:3000）
 
 | 层 | 变量 | 行为 |
 |---|---|---|
-| Studio 页面 / API | `ACCESS_CODE` | `POST /api/login { code }` 校验后下发 httpOnly cookie `ms_auth`（值为 `SHA-256(ACCESS_CODE)`，7 天）；middleware 保护 `/`、`/studio`、`/runs`、`/api/mcp/servers/*`、`/api/runs/*`：页面 307 到 `/login`，API 401 JSON |
-| 限流 | — | `/api/mcp/servers` 60 次/分/IP；`/api/mcp/servers/*/call` 20 次/分/IP；`POST /api/runs` 10 次/分/IP；`GET /api/runs` / `GET /api/runs/[id]` 60 次/分/IP；超限 429 + `Retry-After` |
+| Studio 页面 / API | `ACCESS_CODE` | `POST /api/login { code }` 校验后下发 httpOnly cookie `ms_auth`（值为 `SHA-256(ACCESS_CODE)`，7 天）；middleware 保护 `/`、`/studio`、`/runs`、`/api/mcp/servers/*`、`/api/runs/*`、`/api/approvals/*`：页面 307 到 `/login`，API 401 JSON |
+| 限流 | — | `/api/mcp/servers` 60 次/分/IP；`/api/mcp/servers/*/call` 20 次/分/IP；`POST /api/runs` 10 次/分/IP；`GET /api/runs` / `GET /api/runs/[id]` 60 次/分/IP；M5：`POST /api/approvals/[id]` 30 次/分/IP、`GET /api/approvals/[id]` 60 次/分/IP；超限 429 + `Retry-After` |
 | CodePilot / Ops MCP | `MCP_TOKEN` | CodePilot `/api/mcp` 与 Studio `/api/mcp/ops` 校验 `Authorization: Bearer <MCP_TOKEN>`；Studio 的 client 读取同一变量并透传 |
 | 开发回退 | — | `ACCESS_CODE` / `MCP_TOKEN` 未设置时放行并打印警告；生产必须设置 |
 
@@ -145,6 +154,7 @@ type TraceEventType =
   | "tool_result" // 工具返回
   | "error"       // 工具 / 模型错误
   | "final";      // 最终回答
+  // M5 在此联合上增加 approval_request / approval_decision（见下文 M5 一节）
 
 type TraceEvent = {
   id: string;
@@ -201,6 +211,7 @@ for step in 1..6:
 - **结果截断**：trace 里工具结果截断到 8000 字符，回填模型的 tool 消息截断到 12000 字符，避免上下文 / 内存膨胀。
 - **server 选择**：请求可传 `serverIds`；未传 / 空数组时默认 `codepilot` + `demo`（安全），`filesystem` 可选；未注册的 id 由 API 返回 400。
 - **危险工具**：按工具名排除 `deploy` / `rollback`（既不进 schema，调用也会拒绝）；`status` 等只读工具仍可用；审批流留给 M5。
+  （M5 起改为策略 + 审批接管：`BLOCKED_TOOL_NAMES` 不再生效，`deploy` / `rollback` 重新可选但执行前必须审批，见下文 M5 一节。）
 - **模型**：OpenAI 兼容 Chat Completions；`OPENAI_API_KEY` / `OPENAI_BASE_URL`（默认 `https://api.deepseek.com/v1`）/ `MODEL`（默认 `deepseek-chat`）。DeepSeek、OpenAI 等兼容端点都可，未配置 key 时运行时报错（trace error）。
 
 ### SSE 契约（`POST /api/runs`）
@@ -237,6 +248,7 @@ data: {"runId":"run_1","message":"..."}
 ```
 
 - `step` 的 data 就是一条完整 `TraceEvent`；`seq` 在 run 内从 1 递增，`id` 形如 `evt_1`。
+- M5 起流中可能插入 `approval_required` 事件（见下文 M5 一节），`run` → `step` / `approval_required` → `done` / `error` 的相对顺序不变。
 - `POST` 校验 `{ task, serverIds? }`：`task` 1–2000 字符；`serverIds` 只接受 registry 中存在的 id，非法 id → 400；请求体非法 JSON / 非对象也返回 400。
 - `GET /api/runs`：`{ runs: [{ id, task, status, tokens, createdAt, eventCount }] }`（新的在前，不带 events）。
 - `GET /api/runs/[id]`：完整 `Run`（含 `events`），不存在 404；用于刷新后回放。
@@ -256,13 +268,126 @@ data: {"runId":"run_1","message":"..."}
 - 不跨实例共享，也不能做长期审计 / 分页；持久化到 Postgres 是 M6 的工作。
 - 没有按用户隔离：所有已登录用户看到同一份进程内 run 列表；M4 接受这一点。
 
+## M5：策略 + 审批
+
+> M5 代码已合并（PM review pending）。契约见 `11-M5-设计.md`；本节按当前版本实现描述。
+
+M5 把工具执行从“直接 `callTool`”改成受控流程：**策略决定 →（可选）人工审批 → 执行**。钩子在 `lib/agent/runtime.ts` 内、`callTool` 之前完成，模型无法绕过。
+
+### 策略引擎（`lib/policy.ts`）
+
+```ts
+type PolicyAction = "allow" | "deny" | "require_approval";
+type RiskLevel = "low" | "medium" | "high";
+
+type PolicyDecision = {
+  action: PolicyAction;
+  risk: RiskLevel;
+  reason: string;
+};
+```
+
+`decide(toolName)` 按顺序匹配规则，**先命中先返回**：
+
+| 工具 | 动作 | 风险 | 理由 |
+|---|---|---|---|
+| `write_file` / `edit_file` / `create_directory` / `move_file` / `copy_file` | `deny` | high | 写文件，M5 不开放 |
+| `deploy` / `rollback` | `require_approval` | high | 上线 / 回滚，必须人工确认 |
+| 其他（`search_code` / `read_file` / `echo` / `add` / `status` / list 类） | `allow` | low / medium | 只读或安全 |
+
+- 只按**工具名**判定，不看参数；规则集中在 `lib/policy.ts`，M5 用代码配置，后续可做 UI 编辑。
+- `deny` 不产生审批、不执行工具；`require_approval` 必须人工批准后才执行；`allow` 直接执行。
+- 只读 / 安全工具（`search_code` / `read_file` / `list_directory` / `echo` / `add` / `status` 等）风险记 **low**；**未知工具默认 allow、风险 medium**（fail-open，避免第三方 server 新工具全部不可用）；M6 接入不可信 server 时应收紧为默认 deny。
+
+### 审批状态（`lib/approvals.ts`）
+
+- 进程内 `globalThis` Map，key 为 `approvalId`（`ap_N`）；`Approval` 含 `id`、`runId`、`tool`、`args`、`risk`、`reason`、`status`（`pending` / `approved` / `denied`）、创建 / 决定时间与内部 promise resolver。
+- `createApproval(...)` → `{ id, promise }`；runtime `await promise` 让当前 run 挂起。
+- `resolveApproval(id, decision)`：pending → 置为 approved / denied 并 resolve promise；不存在 / 已处理时返回失败（API 分别映射 404 / 409）。
+- 5 分钟定时器（`unref`）未决定 → 自动 deny 并 resolve，避免 run 永久挂起。
+- `getApproval(id)` / `listApprovals(filter?)` 供 GET API 与调试；已决定的审批单保留 30 分钟（`RETENTION_MS`），进程内最多 200 条（超限从最早的开始淘汰）；`clearApprovals()` 供测试 / 调试清空。
+- 超时时长默认 5 分钟，可用 `APPROVAL_TIMEOUT_MS` 环境变量覆盖（仅供 QA / 单元测试缩短等待，生产不要设置）；超时的审批单带 `timedOut: true`，状态为 `denied`。
+- **纯内存，重启即丢，不跨实例、无按用户隔离**（M6 持久化）。
+
+### 运行时策略钩子与挂起 / 恢复
+
+```
+执行每个 tool call 前：
+  decision = decide(toolName)
+  if decision.action === "deny":
+      trace(error, "策略拒绝：...")              // 不产生审批事件
+      tool message = 策略拒绝原因
+      continue
+  if decision.action === "require_approval":
+      approval = createApproval({ runId, tool, args, risk, reason })
+      trace(approval_request, { approvalId, tool, args, risk, reason })
+      SSE approval_required { approvalId, runId, tool, args, risk, reason }
+      ok = await approval.promise                // 当前 run 挂起
+      trace(approval_decision, { approvalId, decision: ok ? "approve" : "deny", tool })
+      if !ok:
+          trace(error, "已拒绝执行 <tool>")
+          tool message = 拒绝原因
+          continue
+  callTool(...)                                  // allow 或批准后执行
+```
+
+- M4 的 `BLOCKED_TOOL_NAMES` 不再生效（保留为空数组兼容旧测试，运行时不再读取）：ops 工具重新进入 schema，但执行前由策略接管。
+- 挂起只阻塞当前 run 的 `await`，不阻塞其他 run / 请求；SSE 断开后 run 仍挂起，等待 POST 决定或 5 分钟超时。
+- 策略 deny / 用户拒绝只影响这一次工具调用：策略 deny 回填 `策略拒绝：<reason>`，用户拒绝回填 `已拒绝执行 <tool>`，模型可换方案；run 自身不因此直接失败。
+
+### Trace 事件（M5 新增）
+
+| 类型 | 含义 | 主要字段 |
+|---|---|---|
+| `approval_request` | 请求人工审批 | `tool`、`args`、`approvalId`、`risk`、`reason` |
+| `approval_decision` | 审批结果 | `approvalId`、`decision`（`approve` / `deny`）、`tool` |
+
+- 拒绝后额外记 `error`（“已拒绝执行 <tool>”）；策略直接 deny 记 `error`（“策略拒绝：<policy.reason>”），没有审批事件，拒绝结果会回填给模型。
+- `approval_*` 事件同样进 `Run.events`，因此 `done.events`、`GET /api/runs/[id]` 回放与前端历史卡片都能看到审批过程。
+- 字段沿用 M4 的 `id / runId / seq / type / ... / createdAt`，新增可选 `approvalId` / `risk` / `reason` / `decision`。
+
+### SSE：`approval_required`（`POST /api/runs`）
+
+流顺序：`run` → 多个 `step`，中途可能插入 `approval_required` → `done` / `error`。注意 `approval_request` / `approval_decision` 也会各作为一条 `step` 推送（便于回放），`approval_required` 是额外给前端弹框用的通知事件：
+
+```
+event: approval_required
+data: {"approvalId":"ap_1","runId":"run_9","tool":"deploy","args":{"env":"prod","version":"v1.2.3"},"risk":"high","reason":"部署到生产需要人工确认"}
+```
+
+- 前端收到后弹审批框；`POST /api/approvals/[id]` 成功后关闭弹窗并继续读同一条流（不 abort）。
+- `done` 的 `events` 带完整 `approval_request` / `approval_decision`，刷新 / 回放可还原审批过程。
+
+### 审批 API（`app/api/approvals/[id]/route.ts`）
+
+| 方法 / 路径 | 行为 |
+|---|---|
+| `POST /api/approvals/[id]` | body `{ decision: "approve" \| "deny" }` → resolve 对应审批，`200 { ok: true, approvalId, decision, status }`；审批不存在 404、已处理（含超时自动拒绝）409、decision 非法 400；需登录，30 次/分/IP |
+| `GET /api/approvals/[id]` | 返回完整审批单（`status`：`pending` / `approved` / `denied`，以及 `tool` / `args` / `risk` / `reason` / `expiresAt` / `timedOut` 等）；不存在 404；需登录，60 次/分/IP |
+
+- middleware matcher 增加 `/api/approvals/:path*`：未登录 API 401；`POST` 30 次/分/IP、`GET` 60 次/分/IP。
+- `approvalId` 由服务端生成（`ap_N`），客户端不可伪造；一次审批只接受一次决定。
+
+### 前端 `/runs`（M5 增量）
+
+- 收到 `approval_required` → 弹窗显示 tool、risk badge、args JSON、reason；按钮“批准 / 拒绝”，提交中禁用。
+- 决定成功后关闭弹窗、继续消费同一 SSE；404 / 409 给出明确提示。
+- 历史回放把 `approval_request` / `approval_decision` 渲染成只读卡片；流中断 / 超时提示“审批已失效 / 连接中断”。
+
+### M5 范围与限制
+
+- **范围内**：策略引擎、审批状态与超时、runtime 策略钩子 + 挂起 / 恢复、审批 API 与 SSE、trace 审批事件、`/runs` 审批弹窗、QA 测试与 `scripts/qa-m5.sh`。
+- **不在范围**：真实部署（ops 仍是 mock）、策略 UI 编辑、审批 / trace 持久化与多实例共享、按用户隔离、Skill 打包。
+- **内存限制**：审批状态与 trace 都只在进程内，重启丢；已决定审批单保留 30 分钟 / 最多 200 条；多实例部署时 POST 必须落到持有审批的实例；审批没有按用户隔离（已登录用户均可决定）。M6 持久化。
+- **策略默认放行未知工具**（fail-open，risk medium）；M6 接入不可信 server 时应改为默认 deny，并可考虑按参数判定。
+
 ## 已知缺口 / 下一步
 
 - **M4**：trace 只在内存，重启丢、无分页 / 无按用户隔离；M4 没有策略 / 审批；模型调用依赖外部 API（成本 / 延迟 / 可用性）。
-- **M5 策略 / 审批**：ops 的 `deploy` / `rollback` 直接执行 mock，没有策略或审批拦截；M4 只是不把这两个工具暴露给 Agent。
+- **M5 策略 / 审批**：审批状态与 trace 都只在进程内存，重启丢、不跨实例、无按用户隔离；策略只能改代码（无 UI）；ops 的 `deploy` / `rollback` 仍是 mock；审批 / trace 持久化在 M6。
 - **限流是进程内固定窗口**：多实例部署不共享计数，重启即清零；生产需换 Redis / Upstash 等共享存储。
 - **会话缓存是进程内状态**：`globalThis` 上按 server id 缓存，dev HMR 下可复用，但不跨实例；无状态 HTTP server 本身不保存 session，stdio 子进程随进程生命周期回收。
-- **测试**：`tests/` 有 QA 的 `node:test` 用例（auth / rate-limit / registry / trace / runtime，共 47 个），`pnpm test` 通过；端到端冒烟由 `scripts/qa-smoke.sh`（Sprint 1）与 `scripts/qa-m4.sh`（`pnpm qa:m4`，M4 14 项）覆盖。
+- **测试**：`tests/` 有 QA 的 `node:test` 用例（auth / rate-limit / registry / trace / runtime；M5 加 policy / approvals），`pnpm test` 通过；端到端冒烟由 `scripts/qa-smoke.sh`（Sprint 1）、`scripts/qa-m4.sh`（`pnpm qa:m4`，M4 14 项）与 `scripts/qa-m5.sh`（`pnpm qa:m5`，M5，当前版本）覆盖。
 - **CodePilot 依赖**：codepilot 工具依赖独立应用在 3001 运行，且 `MCP_TOKEN` 必须与 Studio 一致，否则返回 401。
 - **middleware 命名**：Next.js 16 起 middleware 文件约定更名为 proxy（当前 `middleware.ts` 仍向后兼容，会有 deprecation 提示）。
 - **环境变量文件**：`.env*` 默认被忽略，`.env.example` 需要 `.gitignore` 中的 `!.env.example` 例外才能入库（PM 已加）；M4 新增 `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `MODEL` 三项示例（仅占位符，真实 key 只放 `.env.local`）。
