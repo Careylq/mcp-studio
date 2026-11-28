@@ -26,7 +26,13 @@
 import type { ServerConfig, ToolInfo } from "@/lib/mcp/types";
 import { callTool, listTools } from "@/lib/mcp/client";
 import { getServer, SERVERS } from "@/lib/mcp/registry";
-import { createApproval } from "@/lib/approvals";
+import { createApproval, ensureApprovalStoreSeeded } from "@/lib/approvals";
+import {
+  getSkill,
+  skillAllowsTool,
+  skillServerIds,
+  type Skill,
+} from "@/lib/skills";
 import {
   decide,
   type PolicyDecision,
@@ -95,6 +101,12 @@ export type RunAgentInput = {
   runId: string;
   task: string;
   serverIds: string[];
+  /**
+   * M6：可选 Skill。传入 id 时 runtime 从 DB 载入；建议 route 预先载入并直接传
+   * `skill`（省一次查询，同时提前返回 400）。两者都给时以 `skill` 为准。
+   */
+  skillId?: string;
+  skill?: Skill | null;
   /** 每个新 trace 事件都会回调一次（route 用它写 SSE）。 */
   onEvent?: (event: TraceEvent) => void;
   /**
@@ -236,12 +248,77 @@ function planText(step: number, content: string, toolCalls: ModelToolCall[]): st
 }
 
 /**
+ * M6：拼 system prompt。
+ * 普通 run 直接用 SYSTEM_PROMPT；带 Skill 时把 `skill.prompt` 放在最前面作为前缀，
+ * 再拼上示例（若有）和默认系统提示（保证工具使用 / 最终回答格式等基础约束仍在）。
+ */
+function buildSystemPrompt(skill: Skill | null): string {
+  if (!skill) return SYSTEM_PROMPT;
+
+  const sections: string[] = [
+    `【Skill：${skill.name}】${skill.description ? `\n${skill.description}` : ""}`,
+    skill.prompt.trim(),
+  ];
+
+  if (skill.examples.length > 0) {
+    sections.push(
+      [
+        "参考示例（输入 → 期望输出）：",
+        ...skill.examples.map(
+          (example, index) =>
+            `${index + 1}. 输入：${example.input}\n   输出：${example.output}`,
+        ),
+      ].join("\n"),
+    );
+  }
+
+  sections.push(SYSTEM_PROMPT);
+  return sections.join("\n\n");
+}
+
+/**
+ * M6：在默认策略之上叠加 Skill policy。
+ *
+ * 优先级：Skill deny > 默认 deny > Skill requireApproval > 默认规则。
+ * 即 Skill 只能让工具「更严格」（拒绝 / 加审批），不能降低默认策略。
+ */
+function decideToolWithSkill(
+  toolName: string,
+  skill: Skill | null,
+): PolicyDecision {
+  const base = decide(toolName);
+  if (!skill) return base;
+
+  if (skill.policy.deny.includes(toolName)) {
+    return {
+      action: "deny",
+      risk: base.risk === "low" ? "high" : base.risk,
+      reason: `Skill「${skill.name}」的 policy.deny 拒绝该工具`,
+    };
+  }
+
+  if (base.action === "deny") return base;
+
+  if (skill.policy.requireApproval.includes(toolName)) {
+    return {
+      action: "require_approval",
+      risk: "high",
+      reason: `Skill「${skill.name}」的 policy.requireApproval 要求人工审批`,
+    };
+  }
+
+  return base;
+}
+
+/**
  * 执行一次完整 run。所有事件实时 append 到 trace 并通过 `onEvent` 推送。
  *
  * 约定：本函数不抛错（除非编程错误）；所有失败都转成 trace error + run error。
  */
 export async function runAgent(input: RunAgentInput): Promise<RunAgentResult> {
-  const { runId, task, serverIds } = input;
+  const { runId, task } = input;
+  // M6：Skill 可以引用不在 serverIds 里的 server，这里补进本次 run 的 server 列表。
+  const serverIds = [...input.serverIds];
 
   const emit = (event: NewTraceEvent): void => {
     const stored = appendEvent(runId, event);
@@ -259,9 +336,41 @@ export async function runAgent(input: RunAgentInput): Promise<RunAgentResult> {
     return { status: "error", final: "", tokens, steps, error: message };
   };
 
+  // 0) M6：载入 Skill（route 通常已载入并直接传入，避免重复查库 / 提前 400）。
+  let skill: Skill | null = input.skill ?? null;
+  if (!skill && input.skillId) {
+    try {
+      skill = await getSkill(input.skillId);
+    } catch (err) {
+      const message = `载入 Skill 失败：${errorMessage(err)}`;
+      emit({ type: "error", error: message });
+      finishRun(runId, { status: "error" });
+      return finishError(message, 0);
+    }
+    if (!skill) {
+      const message = `Skill 不存在：${input.skillId}`;
+      emit({ type: "error", error: message });
+      finishRun(runId, { status: "error" });
+      return finishError(message, 0);
+    }
+  }
+
+  if (skill) {
+    for (const serverId of skillServerIds(skill)) {
+      if (!serverIds.includes(serverId)) serverIds.push(serverId);
+    }
+    emit({
+      type: "plan",
+      text: `已加载 Skill「${skill.name}」：限定 ${skill.tools.length} 个工具，策略 deny=${skill.policy.deny.length} / requireApproval=${skill.policy.requireApproval.length}`,
+    });
+  }
+
+  // 审批单 id 在进程重启后要从 DB 续号（DB 未配置时立即 resolve）。
+  await ensureApprovalStoreSeeded();
+
   // 1) 收集工具：任一 server 失败只记 error，不影响其它 server。
-  const entries: ToolEntry[] = [];
-  const toolByName = new Map<string, ToolEntry>();
+  const allEntries: ToolEntry[] = [];
+  const seenToolNames = new Set<string>();
 
   for (const serverId of serverIds) {
     const server = getServer(serverId);
@@ -284,25 +393,40 @@ export async function runAgent(input: RunAgentInput): Promise<RunAgentResult> {
     for (const tool of tools) {
       // M5：不再按硬黑名单过滤工具。ops 的 deploy / rollback 也交给模型，
       // 执行前由 `lib/policy.ts` 判定（require_approval → 人工审批）。
-      if (toolByName.has(tool.name)) continue;
-
-      const entry: ToolEntry = { tool, server };
-      entries.push(entry);
-      toolByName.set(tool.name, entry);
+      if (seenToolNames.has(tool.name)) continue;
+      seenToolNames.add(tool.name);
+      allEntries.push({ tool, server });
     }
   }
 
+  // M6：Skill.tools 限定可用工具；没列出的工具不会出现在 function schema 里，
+  // 模型即使硬编造工具名也会在 toolByName 查不到（按「工具未注册」拒绝）。
+  // 约定：skill.tools 为空 = 不做工具限制（只靠 prompt / policy 约束）。
+  const entries = skill
+    ? allEntries.filter((entry) =>
+        skillAllowsTool(skill, entry.server.id, entry.tool.name),
+      )
+    : allEntries;
+
   if (entries.length === 0) {
-    const message = "没有可用工具：请检查所选 server 是否在线";
+    const message =
+      skill && allEntries.length > 0
+        ? `Skill「${skill.name}」指定的工具当前都不可用：${skill.tools
+            .map((tool) => `${tool.server}.${tool.name}`)
+            .join("、")}`
+        : "没有可用工具：请检查所选 server 是否在线";
     emit({ type: "error", error: message });
     finishRun(runId, { status: "error" });
     return finishError(message, 0);
   }
 
+  const toolByName = new Map<string, ToolEntry>();
+  for (const entry of entries) toolByName.set(entry.tool.name, entry);
+
   const modelTools: ModelTool[] = toModelTools(entries.map((e) => e.tool));
 
   const messages: ChatMessage[] = [
-    { role: "system", content: SYSTEM_PROMPT },
+    { role: "system", content: buildSystemPrompt(skill) },
     { role: "user", content: task },
   ];
 
@@ -435,7 +559,8 @@ export async function runAgent(input: RunAgentInput): Promise<RunAgentResult> {
       } else {
         // M5：执行前统一过策略 —— allow 直接执行；deny 记 error 后继续；
         // require_approval 挂起等人工决定，批准后才真正调用工具。
-        const policy = decide(name);
+        // M6：Skill policy 在默认策略之上叠加（只能更严格）。
+        const policy = decideToolWithSkill(name, skill);
 
         let approved = true;
         if (policy.action === "deny") {

@@ -3,17 +3,17 @@
  * 认证 / 限流由 middleware 统一处理（未登录 → 401，10 次/分钟）。
  */
 
-import { getRun } from "@/lib/trace";
+import { getRun, getRunPersisted } from "@/lib/trace";
 import { connection } from "next/server";
 
 export async function GET(
   _req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  // trace 在进程内存里，必须请求时读取（cacheComponents 下避免被预渲染）。
+  // DB-first：重启后仍能回放历史 run；DB 不可用/未命中时回退内存。
   await connection();
   const { id } = await params;
-  const run = getRun(id);
+  const run = (await getRunPersisted(id)) ?? getRun(id);
 
   if (!run) {
     return Response.json({ error: "run 不存在" }, { status: 404 });

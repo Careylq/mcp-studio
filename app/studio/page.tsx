@@ -138,6 +138,9 @@ export default function StudioPage() {
           <Link href="/runs" className="back">
             Agent Runs →
           </Link>
+          <Link href="/skills" className="back">
+            Skills →
+          </Link>
           <span className="muted">工具检查器 · M2</span>
         </div>
       </header>

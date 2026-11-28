@@ -12,17 +12,28 @@
  * - 状态挂 `globalThis`：Next dev 的 HMR 会重新执行本模块，挂全局才能让不同
  *   route handler 看到同一份审批单（与 `lib/trace.ts` 同一策略）。
  * - promise 的 resolver 与 5 分钟定时器保存在内部 Map，不随 `getApproval` 暴露。
- * - 已处理的审批单保留一段时间（30 分钟 / 最多 200 条），供前端刷新恢复状态；
- *   M6 改用持久化存储。
+ * - 已处理的审批单保留一段时间（30 分钟 / 最多 200 条），供前端刷新恢复状态。
+ *
+ * M6 持久化（13-M6-设计.md）：
+ * - createApproval → 后台 insert `McpApproval`（pending）；
+ * - resolveApproval（人工决定 / 超时）→ 后台 update（approved / denied + timedOut）；
+ *   写任务串行排队，按 run 结束时 `flushDbWrites()` 可保证 SSE done 前落库。
+ * - 进程重启后内存里的 pending 无法恢复：模块首次加载时把 DB 里遗留的 pending
+ *   标记为 `expired`（只做一次，避免误伤本进程新创建的审批）。
+ * - 审批自增 id（`ap_<n>`）在首次创建前从 DB 续号（`ensureApprovalStoreSeeded`），
+ *   防止重启后 `ap_1` 覆盖历史行。
  */
 
+import { Prisma } from "@prisma/client";
+
 import type { RiskLevel } from "@/lib/policy";
+import { enqueueDbWrite, getDb, logDbError } from "@/lib/db";
 
 /** 人工决定：批准 / 拒绝。 */
 export type ApprovalDecision = "approve" | "deny";
 
-/** 审批单状态。 */
-export type ApprovalStatus = "pending" | "approved" | "denied";
+/** 审批单状态。`expired` 只出现在 DB：进程重启后遗留的 pending 会被标记为过期。 */
+export type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
 
 /** 审批单（对外返回的纯数据副本，不含 promise / timer）。 */
 export type Approval = {
@@ -135,6 +146,121 @@ function cloneApproval(approval: Approval): Approval {
   return { ...approval };
 }
 
+// ── DB 持久化 ───────────────────────────────────────────────────────────────
+
+/**
+ * 审批单 → `McpApproval` 行数据。
+ * 导出给 `lib/trace.ts` 在 run 结束时 upsert 审批快照（兜底）。
+ */
+export function approvalDbData(
+  approval: Approval,
+): Omit<Prisma.ApprovalUncheckedCreateInput, "id"> {
+  return {
+    runId: approval.runId,
+    tool: approval.tool,
+    args: toJsonInput(approval.args),
+    risk: approval.risk,
+    reason: approval.reason ?? null,
+    status: approval.status,
+    decision: approval.decision ?? null,
+    timedOut: approval.timedOut ?? false,
+    createdAt: new Date(approval.createdAt),
+    decidedAt: approval.decidedAt ? new Date(approval.decidedAt) : null,
+  };
+}
+
+/** 任意 JSON 值转成 Prisma 可写的 JSON 输入。 */
+function toJsonInput(value: unknown): Prisma.InputJsonValue {
+  try {
+    return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
+  } catch {
+    return String(value) as Prisma.InputJsonValue;
+  }
+}
+
+/** 后台写一行审批单（insert / update 都用 upsert，天然幂等）。 */
+function persistApproval(approval: Approval): void {
+  const snapshot = cloneApproval(approval);
+  enqueueDbWrite(`approval:${approval.id}`, `写入审批单 ${approval.id}`, async (db) => {
+    const data = approvalDbData(snapshot);
+    await db.approval.upsert({
+      where: { id: snapshot.id },
+      create: { id: snapshot.id, ...data },
+      update: data,
+    });
+  });
+}
+
+/**
+ * 进程启动时一次性清理：DB 里遗留的 pending 审批单标记为 expired。
+ *
+ * 只在本模块首次加载（≈ 进程启动 / dev 首次编译）执行一次；挂 globalThis 防止
+ * Next dev HMR 重复执行。查询失败只记日志，不影响审批功能。
+ */
+const HOUSEKEEPING_KEY = "__mcpStudioApprovalHousekeeping__" as const;
+
+type GlobalWithHousekeeping = typeof globalThis & {
+  [HOUSEKEEPING_KEY]?: boolean;
+};
+
+function markStalePendingApprovalsExpiredOnce(): void {
+  const db = getDb();
+  if (!db) return;
+
+  const scope = globalThis as GlobalWithHousekeeping;
+  if (scope[HOUSEKEEPING_KEY]) return;
+  scope[HOUSEKEEPING_KEY] = true;
+
+  void db.approval
+    .updateMany({
+      where: { status: "pending" },
+      data: { status: "expired" },
+    })
+    .catch((error: unknown) => {
+      logDbError("清理遗留 pending 审批", error);
+    });
+}
+
+markStalePendingApprovalsExpiredOnce();
+
+/**
+ * 从 DB 里已有的 `ap_<n>` 续上自增序号（进程重启后防止 id 冲突）。
+ * 由 POST /api/runs 在 runAgent 前 await（runtime 内部也会 await 一次，promise 缓存）。
+ */
+const SEED_KEY = "__mcpStudioApprovalSeqSeed__" as const;
+
+type GlobalWithSeed = typeof globalThis & {
+  [SEED_KEY]?: Promise<void>;
+};
+
+export function ensureApprovalStoreSeeded(): Promise<void> {
+  const db = getDb();
+  if (!db) return Promise.resolve();
+
+  const scope = globalThis as GlobalWithSeed;
+  if (!scope[SEED_KEY]) {
+    scope[SEED_KEY] = (async () => {
+      try {
+        const rows = await db.$queryRawUnsafe<
+          Array<{ maxSeq: number | bigint | null }>
+        >(
+          `SELECT COALESCE(MAX(CAST(SUBSTRING("id" FROM 4) AS INTEGER)), 0) AS "maxSeq"
+             FROM "McpApproval"
+            WHERE "id" ~ '^ap_[0-9]+$'`,
+        );
+        const maxSeq = Number(rows[0]?.maxSeq ?? 0);
+        const store = getStore();
+        if (Number.isFinite(maxSeq) && store.seq < maxSeq) {
+          store.seq = maxSeq;
+        }
+      } catch (error) {
+        logDbError("初始化审批单序号", error);
+      }
+    })();
+  }
+  return scope[SEED_KEY];
+}
+
 /**
  * 清理不再需要的审批单：已处理超过 RETENTION_MS 的删除；
  * 总量超过 MAX_APPROVALS 时从最早的开始删（pending 的尽量保留）。
@@ -198,6 +324,10 @@ export function createApproval(input: CreateApprovalInput): PendingApproval {
 
   store.approvals.set(id, { approval, resolve: settle, timer });
 
+  // M6：pending 审批单落库（后台写；run 结束时 flushDbWrites 会等到完成）。
+  // 注意必须在 set 之后：审批快照/超时逻辑都从内存 store 读。
+  persistApproval(approval);
+
   return { id, promise, approval: cloneApproval(approval) };
 }
 
@@ -221,6 +351,9 @@ export function resolveApproval(
   entry.approval.decision = decision;
   entry.approval.decidedAt = nowIso();
   if (options?.timedOut) entry.approval.timedOut = true;
+
+  // M6：决定的最终状态落库（后台写，串行排队）。
+  persistApproval(entry.approval);
 
   entry.resolve(decision === "approve");
   return true;

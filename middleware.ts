@@ -17,8 +17,10 @@ import { checkRateLimit } from "@/lib/rate-limit";
  *   - GET  /api/runs、/api/runs/[id]（列表 / 回放）60 次
  *   - POST /api/approvals/[id]（人工审批决定）30 次，防止脚本刷决定
  *   - GET  /api/approvals/[id]（审批状态查询）60 次
+ *   - /api/skills*（M6 Skill CRUD）：写操作（POST/PUT/DELETE）30 次，GET（列表/详情/导出）60 次
  *
  * M5：`/api/approvals/:path*` 与 /api/runs 一样需要登录（未登录 → 401 JSON）。
+ * M6：`/api/skills/:path*` 与 `/skills` 页面同样需要登录（未登录 → 401 / 307）。
  *
  * 注意：Next.js 16 起 middleware 文件约定已更名为 proxy，仍保留向后兼容
  * （会有 deprecation 提示）。本文件按任务要求使用 middleware.ts。
@@ -36,6 +38,10 @@ const RUN_READ_LIMIT = 60;
 /** M5：人工审批决定（POST）30 次/分钟；状态查询（GET）60 次/分钟。 */
 const APPROVAL_DECIDE_LIMIT = 30;
 const APPROVAL_READ_LIMIT = 60;
+
+/** M6：Skill 写操作（新建 / 修改 / 删除 / 导出以外的写）30 次/分钟；读 60 次/分钟。 */
+const SKILL_WRITE_LIMIT = 30;
+const SKILL_READ_LIMIT = 60;
 
 /** 未配置 ACCESS_CODE 时只警告一次，避免每个请求都刷日志。 */
 let warnedMissingAccessCode = false;
@@ -82,6 +88,12 @@ function matchRateLimitRule(pathname: string, method: string): RateLimitRule | n
     return method === "POST"
       ? { key: "approvals:decide", limit: APPROVAL_DECIDE_LIMIT }
       : { key: "approvals:read", limit: APPROVAL_READ_LIMIT };
+  }
+  // M6：Skill CRUD / 导出。GET（含 export）60/min，其余（POST/PUT/DELETE）30/min。
+  if (pathname === "/api/skills" || pathname.startsWith("/api/skills/")) {
+    return method === "GET"
+      ? { key: "skills:read", limit: SKILL_READ_LIMIT }
+      : { key: "skills:write", limit: SKILL_WRITE_LIMIT };
   }
   if (pathname === "/api/mcp/servers") {
     return { key: "servers:list", limit: SERVER_LIST_LIMIT };
@@ -153,5 +165,10 @@ export const config = {
     "/api/runs/:path*",
     // M5：审批接口同样需要登录（未登录 POST/GET → 401 JSON）
     "/api/approvals/:path*",
+    // M6：Skill 页面与 CRUD / 导出接口同样需要登录
+    "/skills",
+    "/skills/:path*",
+    "/api/skills",
+    "/api/skills/:path*",
   ],
 };

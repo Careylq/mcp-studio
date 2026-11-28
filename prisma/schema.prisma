@@ -1,0 +1,112 @@
+// M6：Skill 打包 + 持久化。
+//
+// 与 CodePilot 共享同一个 Neon 数据库（M6 为了不新增账号），
+// 所有表统一加 `Mcp*` 前缀，避免与 CodePilot 的 Chunk / Memory 等表冲突。
+// 生产环境建议使用独立数据库（见 13-M6-设计.md 第一节）。
+//
+// 迁移：`pnpm db:migrate`（= prisma migrate deploy；共享库不要用 migrate dev，
+// 否则会因 CodePilot 的迁移历史而判定 drift）。生成迁移文件用：
+//   npx prisma migrate dev --name <name> --create-only
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// 可复用 Skill：提示词 + 工具 + 策略 + 示例。
+model Skill {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  /// system prompt 前缀（1..8000 字符）。
+  prompt      String
+  /// 允许的工具：[{ server, name }]
+  tools       Json
+  /// { deny?: string[], requireApproval?: string[] }
+  policy      Json?
+  /// [{ input, output }]
+  examples    Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([updatedAt])
+  @@map("McpSkill")
+}
+
+/// 一次 Agent run 的元数据（events 在 McpTraceEvent）。
+model Run {
+  id         String   @id @default(cuid())
+  /// 关联的 Skill；普通 run 为 null。
+  skillId    String?
+  task       String
+  /// 本次 run 实际使用的 server id 列表。
+  serverIds  Json
+  /// running | done | error
+  status     String
+  final      String?
+  tokens     Int      @default(0)
+  createdAt  DateTime @default(now())
+  finishedAt DateTime?
+
+  events TraceEvent[]
+
+  @@index([createdAt])
+  @@index([skillId])
+  @@map("McpRun")
+}
+
+/// run 的每一条 trace 事件；seq 在 run 内连续递增。
+model TraceEvent {
+  id        String   @id @default(cuid())
+  runId     String
+  seq       Int
+  /// plan | tool_call | tool_result | error | final | approval_request | approval_decision
+  type      String
+  tool      String?
+  args      Json?
+  result    Json?
+  text      String?
+  latencyMs Int?
+  tokens    Int?
+  error     String?
+  /// approval_request / approval_decision 关联的审批单 id。
+  approvalId String?
+  /// approval_request：策略风险等级。
+  risk       String?
+  /// approval_request：策略理由。
+  reason     String?
+  /// approval_decision：approve | deny。
+  decision   String?
+  createdAt  DateTime @default(now())
+
+  run Run @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, seq])
+  @@index([runId])
+  @@map("McpTraceEvent")
+}
+
+/// 人工审批单；pending 的审批在进程重启后标记为 expired（无法恢复挂起的 promise）。
+model Approval {
+  id        String    @id @default(cuid())
+  runId     String
+  tool      String
+  args      Json
+  risk      String
+  reason    String?
+  /// pending | approved | denied | expired
+  status    String
+  /// approve | deny
+  decision  String?
+  timedOut  Boolean   @default(false)
+  createdAt DateTime  @default(now())
+  decidedAt DateTime?
+
+  @@index([runId])
+  @@index([status])
+  @@map("McpApproval")
+}

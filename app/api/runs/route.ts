@@ -1,25 +1,38 @@
 /**
  * POST /api/runs：发起一次 Agent run，SSE 实时推送 trace。
- * GET  /api/runs：列出历史 run 摘要。
+ * GET  /api/runs：列出历史 run 摘要（M6：DB 优先，重启不丢）。
  *
- * 契约（09-M4-设计.md / 11-M5-设计.md）：
- *   POST body: { task: string(1..2000), serverIds?: string[] }
+ * 契约（09-M4-设计.md / 11-M5-设计.md / 13-M6-设计.md）：
+ *   POST body: { task: string(1..2000), serverIds?: string[], skillId?: string }
  *   SSE: event: run | step | approval_required | done | error
  *
  * M5：策略判定 require_approval 时推送 `approval_required`，等前端
  * POST /api/approvals/[id] 决定后流继续（批准执行 / 拒绝记 error）。
+ *
+ * M6：
+ * - body 可选 `skillId`：载入 Skill，用它的 prompt 作为 system 前缀、tools 限定
+ *   可用工具、policy 叠加到默认策略；run 记录 skillId（持久化到 `McpRun.skillId`）。
+ * - `GET /api/runs` 从 DB 读历史（DB 不可用时回退内存）。
+ * - SSE `done` / `error` 之前等待后台写队列 flush，保证「客户端收到 done 时已落库」。
  *
  * 认证 / 限流由 middleware 统一处理（未登录 → 401，10 次/分钟）。
  */
 
 import {
   createRun,
+  ensureTraceStoreSeeded,
   finishRun,
   getRun,
-  listRuns,
-  summarizeRun,
+  listRunSummariesPersisted,
 } from "@/lib/trace";
 import { appendEvent } from "@/lib/trace";
+import { flushDbWrites, isDatabaseConfigured } from "@/lib/db";
+import {
+  getSkill,
+  skillServerIds,
+  SkillStoreUnavailableError,
+  type Skill,
+} from "@/lib/skills";
 import { normalizeServerIds, runAgent } from "@/lib/agent/runtime";
 import { connection } from "next/server";
 
@@ -35,13 +48,15 @@ export const MAX_TASK_LENGTH = 2000;
 type RunRequestBody = {
   task?: unknown;
   serverIds?: unknown;
+  /** M6：可选 Skill id。 */
+  skillId?: unknown;
 };
 
-/** GET /api/runs：历史 run 摘要（新的在前），不含 events。 */
+/** GET /api/runs：历史 run 摘要（新的在前），不含 events；DB 优先、回退内存。 */
 export async function GET() {
-  // trace 在进程内存里，必须请求时执行（cacheComponents 下避免被预渲染成空列表）。
+  // trace 在进程内存 / DB 里，必须请求时执行（cacheComponents 下避免被预渲染）。
   await connection();
-  return Response.json({ runs: listRuns().map(summarizeRun) });
+  return Response.json({ runs: await listRunSummariesPersisted() });
 }
 
 /** 把一条 SSE 消息编码成 `event: x\ndata: {...}\n\n`。 */
@@ -82,8 +97,59 @@ export async function POST(req: Request) {
     );
   }
 
-  const serverIds = normalized.serverIds;
-  const run = createRun({ task, serverIds });
+  // M6：可选 skillId。先载入校验（404 语义用 400 返回，前端更易区分），
+  // 再把 Skill 引用的 server 合并进本次 run。
+  let skillId: string | undefined;
+  if (body.skillId !== undefined && body.skillId !== null) {
+    if (typeof body.skillId !== "string" || body.skillId.trim().length === 0) {
+      return Response.json(
+        { error: "skillId 必须是非空字符串" },
+        { status: 400 },
+      );
+    }
+    skillId = body.skillId.trim();
+  }
+
+  let skill: Skill | null = null;
+  if (skillId) {
+    if (!isDatabaseConfigured()) {
+      return Response.json(
+        { error: "数据库未配置，无法使用 Skill" },
+        { status: 503 },
+      );
+    }
+    try {
+      skill = await getSkill(skillId);
+    } catch (error) {
+      if (error instanceof SkillStoreUnavailableError) {
+        return Response.json(
+          { error: "数据库未配置，无法使用 Skill" },
+          { status: 503 },
+        );
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[mcp-studio][runs] 载入 Skill ${skillId} 失败：${message}`);
+      return Response.json({ error: "载入 Skill 失败" }, { status: 500 });
+    }
+    if (!skill) {
+      return Response.json(
+        { error: `skill 不存在：${skillId}` },
+        { status: 400 },
+      );
+    }
+  }
+
+  const serverIds = [...normalized.serverIds];
+  if (skill) {
+    for (const serverId of skillServerIds(skill)) {
+      if (!serverIds.includes(serverId)) serverIds.push(serverId);
+    }
+  }
+
+  // M6：重启后 run id 从 DB 续号，避免覆盖历史 run（DB 未配置时立即返回）。
+  await ensureTraceStoreSeeded();
+
+  const run = createRun({ task, serverIds, skillId: skill?.id });
 
   let clientGone = false;
 
@@ -104,6 +170,7 @@ export async function POST(req: Request) {
         runId: run.id,
         task: run.task,
         serverIds: run.serverIds,
+        skillId: run.skillId,
         status: "running",
         createdAt: run.createdAt,
       });
@@ -116,9 +183,14 @@ export async function POST(req: Request) {
           runId: run.id,
           task,
           serverIds,
+          skillId: skill?.id,
+          skill,
           onEvent: (event) => send("step", event),
           onApprovalRequired: (approval) => send("approval_required", approval),
         });
+
+        // M6：确保 run / events / approval 在 done 之前写完（客户端拿到 done 即可查 DB）。
+        await flushDbWrites();
 
         if (result.status === "done") {
           const latest = getRun(run.id);
@@ -129,6 +201,7 @@ export async function POST(req: Request) {
             final: latest?.final ?? result.final,
             tokens: latest?.tokens ?? result.tokens,
             events: latest?.events ?? [],
+            skillId: run.skillId,
           });
         } else {
           // 3b) error：runtime 已经把 error 事件写进 trace。
@@ -142,6 +215,7 @@ export async function POST(req: Request) {
         const message = err instanceof Error ? err.message : String(err);
         appendEvent(run.id, { type: "error", error: `内部错误：${message}` });
         finishRun(run.id, { status: "error" });
+        await flushDbWrites();
         send("error", { runId: run.id, message: `内部错误：${message}` });
       } finally {
         try {

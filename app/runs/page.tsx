@@ -86,6 +86,9 @@ type RunDetail = {
 
 type Server = { id: string; name: string; transport?: string };
 
+/** M6：`?skillId=` 指向的 Skill（名称 + 工具所在 server，用于自动勾选 server）。 */
+type SkillInfo = { id: string; name: string; serverIds: string[] };
+
 type SseFrame = { event: string; data: string };
 
 const DEFAULT_SERVER_IDS = ["codepilot", "demo"];
@@ -273,6 +276,32 @@ function extractServers(data: unknown): Server[] {
     servers.push({ id: item.id, name, transport });
   }
   return servers;
+}
+
+/**
+ * 解析 GET /api/skills/[id]：兼容 `{skill: {...}}` 与直接返回 skill 对象。
+ * tools 只取 server，用于把 /runs 的 server 勾选同步成 Skill 声明的工具所在 server。
+ */
+function extractSkill(data: unknown): SkillInfo | null {
+  if (!isRecord(data)) return null;
+
+  const source = isRecord(data.skill) ? data.skill : data;
+  if (typeof source.id !== "string" || !source.id.trim()) return null;
+
+  const serverIds: string[] = [];
+  if (Array.isArray(source.tools)) {
+    for (const item of source.tools) {
+      if (!isRecord(item) || typeof item.server !== "string") continue;
+      const server = item.server.trim();
+      if (server && !serverIds.includes(server)) serverIds.push(server);
+    }
+  }
+
+  return {
+    id: source.id,
+    name: asString(source.name) ?? source.id,
+    serverIds,
+  };
 }
 
 function extractRuns(data: unknown): RunSummary[] {
@@ -763,8 +792,21 @@ export default function RunsPage() {
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | undefined>(undefined);
 
+  // M6：`?skillId=` 指定的 Skill（名称 badge / POST body / 自动勾选 server）
+  const [skillId, setSkillId] = useState("");
+  const [skillName, setSkillName] = useState("");
+  const [skillError, setSkillError] = useState("");
+  /** Skill 声明工具所在的 server：server 列表异步加载完成后优先用它覆盖默认 serverIds。 */
+  const skillServersRef = useRef<string[] | null>(null);
+
   const goLogin = useCallback(() => {
-    router.replace(LOGIN_PATH);
+    // 保留当前路径 + query，登录后回到同一个 /runs?skillId=...
+    if (typeof window === "undefined") {
+      router.replace(LOGIN_PATH);
+      return;
+    }
+    const next = `${window.location.pathname}${window.location.search}`;
+    router.replace(`/login?next=${encodeURIComponent(next)}`);
   }, [router]);
 
   /**
@@ -843,9 +885,62 @@ export default function RunsPage() {
         setServersError("");
 
         const available = new Set(list.map((item) => item.id));
-        setSelectedServers(DEFAULT_SERVER_IDS.filter((id) => available.has(id)));
+        setSelectedServers(
+          skillServersRef.current ??
+            DEFAULT_SERVER_IDS.filter((id) => available.has(id)),
+        );
       } catch (err) {
         if (!cancelled) setServersError(`无法获取 server 列表：${errorText(err)}`);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [goLogin]);
+
+  // M6：读取 `?skillId=`，加载 Skill 名称（badge）并自动勾选其工具所在 server。
+  // 用 window.location 而不是 useSearchParams：页面无需 Suspense 包裹，静态预渲染也不受影响。
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("skillId")?.trim();
+    if (!id) return;
+
+    setSkillId(id);
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const res = await fetch(`/api/skills/${encodeURIComponent(id)}`, {
+          headers: { Accept: "application/json" },
+        });
+
+        if (cancelled) return;
+        if (res.status === 401) {
+          goLogin();
+          return;
+        }
+        if (!res.ok) {
+          setSkillError(`无法加载 Skill 信息：${await responseError(res)}`);
+          return;
+        }
+
+        const skill = extractSkill(await res.json());
+        if (cancelled) return;
+
+        if (!skill) {
+          setSkillError("Skill 数据格式不正确，将以 skillId 运行。");
+          return;
+        }
+
+        setSkillId(skill.id);
+        setSkillName(skill.name);
+
+        if (skill.serverIds.length > 0) {
+          skillServersRef.current = skill.serverIds;
+          setSelectedServers(skill.serverIds);
+        }
+      } catch (err) {
+        if (!cancelled) setSkillError(`无法加载 Skill 信息：${errorText(err)}`);
       }
     })();
 
@@ -1067,7 +1162,12 @@ export default function RunsPage() {
           "Content-Type": "application/json",
           Accept: "text/event-stream",
         },
-        body: JSON.stringify({ task: trimmed, serverIds: selectedServers }),
+        // M6：带 Skill 运行时带上 skillId（后端限定工具 + 合并策略）；普通运行不变。
+        body: JSON.stringify({
+          task: trimmed,
+          serverIds: selectedServers,
+          ...(skillId ? { skillId } : {}),
+        }),
         signal: controller.signal,
       });
 
@@ -1187,6 +1287,15 @@ export default function RunsPage() {
           </p>
         </div>
         <div className="runs-head-actions">
+          {skillId ? (
+            <span
+              className="runs-status"
+              title={skillError ? `skillId: ${skillId}（${skillError}）` : `skillId: ${skillId}`}
+            >
+              <span className="runs-dot" />
+              Skill · {skillName || (skillError ? skillId : "加载中…")}
+            </span>
+          ) : null}
           <StatusBadge status={status} />
           <Link href="/studio" className="back">
             工具检查器 →
@@ -1256,6 +1365,25 @@ export default function RunsPage() {
 
           <div className="panel runs-compose">
             <h2>任务</h2>
+
+            {skillId ? (
+              <div className="runs-servers">
+                <span className="runs-label">Skill</span>
+                <div className="runs-server-list">
+                  <span className="runs-server on" title={`skillId: ${skillId}`}>
+                    <span>{skillName || skillId}</span>
+                    {skillName ? <small>{skillId}</small> : null}
+                  </span>
+                  <Link href="/skills" className="back">
+                    管理 Skill →
+                  </Link>
+                </div>
+                {skillError ? <div className="error">{skillError}</div> : null}
+                <small className="muted">
+                  运行时会限定为该 Skill 的工具，并合并其 deny / requireApproval 策略。
+                </small>
+              </div>
+            ) : null}
 
             <label className="field">
               <span>让 Agent 做什么？</span>

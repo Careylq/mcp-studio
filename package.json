@@ -12,10 +12,16 @@
     "warmup": "tsx scripts/warmup.ts",
     "test": "tsx --test tests/*.test.ts",
     "qa:m4": "bash scripts/qa-m4.sh",
-    "qa:m5": "bash scripts/qa-m5.sh"
+    "qa:m5": "bash scripts/qa-m5.sh",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:status": "prisma migrate status",
+    "db:studio": "prisma studio",
+    "postinstall": "prisma generate"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@prisma/client": "6.19.3",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -26,8 +32,10 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "dotenv": "^18.0.10",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "prisma": "6.19.3",
     "tsx": "^4.23.15",
     "typescript": "^5"
   },

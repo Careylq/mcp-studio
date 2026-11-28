@@ -16,6 +16,9 @@ export default function Home() {
         <Link className="cta" href="/runs">
           运行 Agent →
         </Link>
+        <Link className="cta" href="/skills">
+          Skill 打包 →
+        </Link>
       </div>
 
       <div className="card">
@@ -25,6 +28,9 @@ export default function Home() {
           <li>
             Agent Runtime + trace：<Link href="/runs">/runs</Link>
           </li>
+          <li>
+            Skill 打包 + 运行：<Link href="/skills">/skills</Link>
+          </li>
           <li>认证 / 限流 / 会话复用（Sprint 1）</li>
         </ul>
       </div>
@@ -33,7 +39,9 @@ export default function Home() {
         <h2>下一步</h2>
         <ol>
           <li>M5：策略 + 审批（危险工具）</li>
-          <li>M6：Skill 打包</li>
+          <li>
+            M6：Skill 打包 → <Link href="/skills">/skills</Link>
+          </li>
           <li>M7：评测 + 观测</li>
         </ol>
       </div>
